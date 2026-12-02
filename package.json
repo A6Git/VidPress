@@ -1,0 +1,87 @@
+{
+  "name": "xfiler",
+  "version": "1.0.0",
+  "description": "Xfiler — file manager with strong encryption, a hidden vault, archives and a crystal image viewer",
+  "main": "index.js",
+  "scripts": {
+    "build": "node scripts/build.mjs --prod",
+    "test": "node test/xcrypt.test.mjs && node test/backend.test.mjs && node test/webcore.test.mjs",
+    "dist:win": "bash scripts/dist-win.sh",
+    "android:sync": "node scripts/build.mjs --prod && npx cap sync android",
+    "start": "node scripts/build.mjs && electron app"
+  },
+  "keywords": [],
+  "author": {
+    "name": "AntonInnovaticA Labs",
+    "email": "hello@antoninnovatica.dev"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@capacitor/app": "^7.1.2",
+    "@fontsource-variable/anek-latin": "^5.3.0",
+    "fflate": "^0.8.3",
+    "hash-wasm": "^4.13.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/filesystem": "^7.1.9",
+    "electron": "^33.4.11",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "marked": "^18.4.0",
+    "png-to-ico": "^3.0.2",
+    "resedit": "^3.1.1"
+  },
+  "type": "module",
+  "build": {
+    "appId": "com.antoninnovatica.xfiler",
+    "productName": "Xfiler",
+    "copyright": "© 2026 AntonInnovaticA Labs, Tirunelveli, Tamil Nadu, India",
+    "directories": {
+      "app": "app",
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "**/*",
+      "!**/*.map"
+    ],
+    "afterPack": "scripts/afterPack.cjs",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "artifactName": "Xfiler-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Xfiler",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "license": "build/LICENSE.txt",
+      "uninstallDisplayName": "Xfiler (AntonInnovaticA Labs)",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "extraResources": [
+      {
+        "from": "docs/USER_MANUAL.md",
+        "to": "USER_MANUAL.md"
+      }
+    ]
+  }
+}

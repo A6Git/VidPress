@@ -1,0 +1,7 @@
+{
+  "appId": "com.antoninnovatica.xfiler",
+  "appName": "Xfiler",
+  "webDir": "www",
+  "android": { "allowMixedContent": false, "backgroundColor": "#102037" },
+  "server": { "androidScheme": "https" }
+}

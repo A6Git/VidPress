@@ -1,0 +1,10 @@
+node_modules/
+app/
+www/
+dist/
+android/app/build/
+android/.gradle/
+android/build/
+android/app/src/main/assets/public/
+*.jks
+*.jks.b64

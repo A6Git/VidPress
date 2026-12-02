@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+ <defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b3a5e"/><stop offset=".55" stop-color="#102037"/><stop offset="1" stop-color="#0a1622"/></linearGradient>
+  <linearGradient id="brass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f0c766"/><stop offset=".5" stop-color="#d4a23a"/><stop offset="1" stop-color="#9c7020"/></linearGradient>
+  <linearGradient id="lag" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7fd0e8"/><stop offset="1" stop-color="#1b6e8a"/></linearGradient>
+  <linearGradient id="gl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+ </defs>
+ <rect x="40" y="40" width="944" height="944" rx="216" fill="url(#bg)"/>
+ <rect x="68" y="68" width="888" height="888" rx="190" fill="none" stroke="#d4a23a" stroke-opacity=".35" stroke-width="6"/>
+ <!-- chest / folder body -->
+ <path d="M212 352a44 44 0 0 1 44-44h178l52 52h282a44 44 0 0 1 44 44v348a44 44 0 0 1-44 44H256a44 44 0 0 1-44-44z" fill="url(#brass)"/>
+ <path d="M212 432h600v316a44 44 0 0 1-44 44H256a44 44 0 0 1-44-44z" fill="#e8b94e"/>
+ <path d="M212 432h600" stroke="#7a5510" stroke-width="10"/>
+ <!-- crystal X -->
+ <g transform="translate(512 600)">
+  <path d="M-150-118 L-78-118 L0-30 L78-118 L150-118 L40 8 L150 134 L78 134 L0 46 L-78 134 L-150 134 L-40 8 Z" fill="url(#lag)" stroke="#0a1622" stroke-width="14" stroke-linejoin="round"/>
+  <path d="M-150-118 L-78-118 L0-30 L78-118 L150-118 L40 8 L-40 8 Z" fill="url(#gl)"/>
+ </g>
+ <!-- brass corner rivets -->
+ <circle cx="262" cy="476" r="12" fill="#7a5510"/><circle cx="762" cy="476" r="12" fill="#7a5510"/>
+</svg>

@@ -1,0 +1,20 @@
+// Android/web engine test using the in-memory driver
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+import { createWebCore } from '../src/ui/platform/webcore.js';
+import { memoryDriver } from '../src/ui/platform/drivers.js';
+import assert from 'node:assert';
+const d = memoryDriver(); const c = createWebCore(d, { kdf: { memKiB: 8192, iterations: 2, parallelism: 1 } });
+const H = d.homeDir; await c.info();
+const z = await c.zip([H + '/Documents'], H + '/Download/docs.zip', {}, 'a');
+const l = await c.listArchive(z); assert(l.some((e) => e.name === 'Documents/notes.md'));
+const ex = await c.extract(z, H + '/Download', {}, 'b');
+assert.equal(await c.readText(ex + '/Documents/notes.md'), await c.readText(H + '/Documents/notes.md'));
+const ze = await c.zip([H + '/Music'], H + '/Download/m.zip', { password: 'pw' });
+const [dz] = await c.decrypt([ze], 'pw'); assert(dz.endsWith('m.zip'));
+const [e1] = await c.encrypt([H + '/Documents/report.pdf'], 'pw', { deleteOriginal: true });
+await assert.rejects(c.decrypt([e1], 'x'));
+await c.decrypt([e1], 'pw', { deleteEncrypted: true });
+const dups = await c.duplicates(H); console.log('dup groups', dups.length);
+await c.remove([H + '/Documents/notes.md']); const t = await c.trashList(); await c.trashRestore([t[0].id]);
+assert(await c.readText(H + '/Documents/notes.md'));
+console.log('ALL WEBCORE TESTS PASS');

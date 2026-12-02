@@ -1,0 +1,110 @@
+# Xfiler CI/CD — AntonInnovaticA Labs, Tirunelveli, Tamil Nadu, India
+# test → (android | windows) → release on tags v*
+name: build
+on:
+  push:
+    branches: [main, xfiler-build]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Unit + integration tests (crypto format, desktop backend, Android engine)
+        run: npm test
+      - name: Dependency audit (production deps)
+        run: npm audit --omit=dev --audit-level=high || echo "::warning::npm audit reported issues"
+
+  android:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      HAS_KS: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+      XFILER_VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci
+      - name: Bundle UI and sync into Android project
+        run: npm run android:sync
+      - name: Build debug APK (installable, side-by-side as com.antoninnovatica.xfiler.debug)
+        working-directory: android
+        run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug
+      - name: Restore release keystore
+        if: env.HAS_KS == 'true'
+        run: echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/xfiler.jks"
+      - name: Build signed release APK + AAB (R8 shrunk)
+        if: env.HAS_KS == 'true'
+        working-directory: android
+        env:
+          XFILER_KEYSTORE: ${{ runner.temp }}/xfiler.jks
+          XFILER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          XFILER_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          XFILER_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease bundleRelease
+      - name: Collect, verify signatures, checksum
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk out/Xfiler-1.0.0-debug.apk
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk out/Xfiler-1.0.0.apk
+            cp android/app/build/outputs/bundle/release/app-release.aab out/Xfiler-1.0.0.aab
+          fi
+          BT=$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
+          for f in out/*.apk; do "$BT/apksigner" verify --print-certs "$f" | head -3; done
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          rm -f "$RUNNER_TEMP/xfiler.jks"
+      - uses: actions/upload-artifact@v4
+        with: { name: Xfiler-Android, path: out/, retention-days: 30 }
+
+  windows:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run dist:win
+      - run: cd dist && sha256sum Xfiler-Setup-*.exe > SHA256SUMS-windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xfiler-Windows
+          retention-days: 30
+          path: |
+            dist/Xfiler-Setup-*.exe
+            dist/SHA256SUMS-windows.txt
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: rel, merge-multiple: true }
+      - name: Publish GitHub release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release create "${GITHUB_REF_NAME}" rel/* --repo "$GITHUB_REPOSITORY" --title "Xfiler ${GITHUB_REF_NAME}" --notes "Xfiler ${GITHUB_REF_NAME} — AntonInnovaticA Labs. Verify downloads against SHA256SUMS."

@@ -1,0 +1,12 @@
+Xfiler — End User Licence
+Copyright (c) 2026 AntonInnovaticA Labs, Tirunelveli, Tamil Nadu, India. All rights reserved.
+
+You may install and use Xfiler on devices you own or control. You may not resell or redistribute it without written permission from AntonInnovaticA Labs.
+
+Encryption notice: files encrypted with Xfiler or hidden in its vault cannot be recovered without your password. AntonInnovaticA Labs cannot reset or recover passwords.
+
+Uninstalling Xfiler keeps your settings, recycle bin and vault in %APPDATA%\Xfiler unless you delete that folder yourself.
+
+The software is provided "as is", without warranty of any kind.
+
+Third-party components: Electron (MIT), fflate (MIT), hash-wasm (MIT), Anek Latin typeface by Ek Type (SIL Open Font License 1.1).
