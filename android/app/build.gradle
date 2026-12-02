@@ -8,7 +8,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // CI passes XFILER_VERSION_CODE (monotonic run number) so every build can upgrade the last one
-        versionCode (System.getenv("XFILER_VERSION_CODE") ?: "1").toInteger()
+        versionCode Integer.parseInt(System.getenv("XFILER_VERSION_CODE") ?: "1")
         versionName "1.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
