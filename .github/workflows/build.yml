@@ -65,10 +65,12 @@ jobs:
       - name: Collect, verify signatures, checksum
         run: |
           mkdir -p out
-          cp android/app/build/outputs/apk/debug/app-debug.apk out/Xfiler-1.0.0-debug.apk
-          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk out/Xfiler-1.0.0.apk
-            cp android/app/build/outputs/bundle/release/app-release.aab out/Xfiler-1.0.0.aab
+          find android/app/build/outputs -name '*.apk' -o -name '*.aab' | sed 's/^/built: /'
+          cp "$(find android/app/build/outputs/apk -path '*debug*' -name '*.apk' | head -1)" out/Xfiler-1.0.0-debug.apk
+          REL=$(find android/app/build/outputs/apk -path '*release*' -name '*.apk' ! -name '*unsigned*' | head -1)
+          if [ -n "$REL" ]; then
+            cp "$REL" out/Xfiler-1.0.0.apk
+            cp "$(find android/app/build/outputs/bundle -name '*.aab' | head -1)" out/Xfiler-1.0.0.aab
           fi
           BT=$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           for f in out/*.apk; do "$BT/apksigner" verify --print-certs "$f" | head -3; done
