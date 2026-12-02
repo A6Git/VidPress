@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Xfiler</string>
+    <string name="company_name">AntonInnovaticA Labs</string>
+    <string name="company_location">Tirunelveli, Tamil Nadu, India</string>
+    <string name="title_activity_main">Xfiler</string>
+    <string name="package_name">com.antoninnovatica.xfiler</string>
+    <string name="custom_url_scheme">com.antoninnovatica.xfiler</string>
+</resources>

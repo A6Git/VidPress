@@ -1,7 +1,7 @@
 node_modules/
-app/
-www/
-dist/
+/app/
+/www/
+/dist/
 android/app/build/
 android/.gradle/
 android/build/
