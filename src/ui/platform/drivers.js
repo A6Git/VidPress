@@ -90,9 +90,15 @@ export function capacitorDriver(Cap) {
     name: 'android', native: N, homeDir: '/storage/emulated/0', get privateDir() { return priv; },
     async init() { try { const r = await N.paths(); priv = r.files + '/xfiler'; drv.homeDir = r.external || drv.homeDir; } catch {} await drv.mkdir(priv); },
     async readdir(d) {
-      const r = await Filesystem.readdir({ path: uri(d) });
-      return r.files.map((f) => ({ name: f.name, isDir: f.type === 'directory', size: f.size || 0, mtime: f.mtime || 0 }));
+      try { return (await N.listDir({ path: d })).items; } // native one-shot listing
+      catch { const r = await Filesystem.readdir({ path: uri(d) }); return r.files.map((f) => ({ name: f.name, isDir: f.type === 'directory', size: f.size || 0, mtime: f.mtime || 0 })); }
     },
+    // Native background tree walk — one bridge call per scan instead of one per folder
+    scan: (opts) => N.scan(opts),
+    cancelScan: (id) => N.cancelScan({ id }),
+    onScanProgress: (fn) => N.addListener('scanProgress', fn),
+    hashNative: async (p) => (await N.hash({ path: p })).hash,
+    thumb: async (p, size = 256) => Cap.convertFileSrc('file://' + (await N.thumb({ path: p, size })).path),
     async stat(p) { const s = await Filesystem.stat({ path: uri(p) }); return { isDir: s.type === 'directory', size: s.size || 0, mtime: s.mtime || 0, ctime: s.ctime }; },
     async mkdir(p) { try { await Filesystem.mkdir({ path: uri(p), recursive: true }); } catch (e) { if (!/exist/i.test(e.message)) throw e; } },
     async read(p, off, len) { const r = await N.readRange({ path: p, offset: off, length: len }); return r.data ? b64d(r.data) : new Uint8Array(0); },

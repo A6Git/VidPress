@@ -214,6 +214,7 @@ function fileIcon(it) {
   return `<svg class="fico" viewBox="0 0 48 48" aria-hidden="true"><path d="M12 4h17l11 11v27a2 2 0 0 1-2 2H12a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" fill="var(--surface-2)" stroke="var(--line)" stroke-width="1.5"/><path d="M29 4v9a2 2 0 0 0 2 2h9" fill="none" stroke="var(--line)" stroke-width="1.5"/><rect x="6" y="26" width="${Math.max(20, ext.length * 7 + 8)}" height="12" rx="3" fill="${meta.color}"/><text x="${6 + Math.max(20, ext.length * 7 + 8) / 2}" y="35" text-anchor="middle" font-size="8.5" font-weight="700" fill="#fff" font-family="Anek,sans-serif">${esc(ext || '?')}</text></svg>`;
 }
 function thumbHtml(it) {
+  if (S.P.lazyThumbs && !it.isDir && S.settings.thumbnails && (it.cat === 'images' || it.cat === 'videos')) return `<img alt="" data-th="${esc(it.path)}" style="opacity:0">`;
   if (!it.isDir && S.settings.thumbnails && it.cat === 'images' && it.size < 60 * 1024 * 1024) return `<img loading="lazy" decoding="async" alt="" src="${esc(S.P.fileUrl(it.path))}">`;
   return fileIcon(it);
 }
@@ -244,6 +245,11 @@ async function renderBrowser() {
     <div class="toolbar">${dir ? `<button class="ibtn sm" data-a="new" aria-label="New">${icon('plus')}</button>` : ''}<button class="ibtn sm" data-a="sort" aria-label="Sort">${icon('sort')}</button><button class="ibtn sm" data-a="view" aria-label="Toggle view">${icon(v === 'grid' ? 'list' : 'grid')}</button><button class="ibtn sm" data-a="refresh" aria-label="Refresh">${icon('refresh')}</button></div></div>
     ${S.items.length ? `<div class="files ${v}" role="listbox" aria-multiselectable="true">${S.items.map((it, i) => `<div class="item ${it.hidden ? 'hiddenf' : ''} ${S.clip?.mode === 'cut' && S.clip.paths.includes(it.path) ? 'cut' : ''}" role="option" tabindex="0" data-i="${i}" title="${esc(it.name)}"><span class="tick">${icon('check')}</span><div class="thumb">${thumbHtml(it)}</div><div><div class="nm">${esc(it.name)}</div>${!dir ? `<div class="sub">${esc(parentOf(it.path) || '')}</div>` : ''}</div><div class="meta">${it.isDir ? '' : fmtSize(it.size) + '<br>'}${fmtDate(it.mtime)}</div></div>`).join('')}</div>`
       : `<div class="empty">${icon(dir ? 'folder' : 'search')}<p>${dir ? 'This folder is empty.' : 'Nothing found.'}</p>${dir ? '<button class="btn quiet" data-a="new">Create something here</button>' : ''}</div>`}`;
+  if (S.P.lazyThumbs) {
+    const io = new IntersectionObserver((ents) => { for (const en of ents) { if (!en.isIntersecting) continue; const img = en.target; io.unobserve(img);
+      S.P.thumb(img.dataset.th).then((u) => { if (u) { img.src = u; img.style.opacity = 1; } else img.onerror(); }).catch(() => img.onerror && img.onerror()); } }, { root: view, rootMargin: '300px' });
+    $$('img[data-th]', view).forEach((img) => io.observe(img));
+  }
   $$('.thumb img', view).forEach((img) => { img.onerror = () => { const it = S.items[+img.closest('.item').dataset.i]; img.replaceWith(h(fileIcon(it))); }; });
   $$('[data-p]', view).forEach((b) => { b.onclick = () => openDir(b.dataset.p); });
   $$('[data-a]', view).forEach((b) => { b.onclick = (e) => browserAction(b.dataset.a, e); });

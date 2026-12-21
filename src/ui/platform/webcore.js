@@ -10,6 +10,7 @@
 import * as X from '../../core/xcrypt.js';
 import { createZip, extractZip, listZip, gzipStream, gunzipStream } from '../../core/archive.js';
 import { catOf, uniqueName, CATS } from '../../core/util.js';
+const EXT_MAP = Object.fromEntries(Object.entries(CATS).flatMap(([c, l]) => l.map((e) => [e, c])));
 import { createSHA256 } from 'hash-wasm';
 
 const join = (a, b) => (a.endsWith('/') ? a + b : a + '/' + b);
@@ -76,9 +77,15 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
   const blobPath = (id) => join(join(store, id.slice(0, 2)), id);
 
   const logged = [];
+  const NATIVE = typeof drv.scan === 'function';
+  if (NATIVE && drv.onScanProgress) drv.onScanProgress((d) => d.id && emit('progress', { jobId: d.id, label: 'Scanning', scanned: d.scanned, bytes: d.bytes }));
+  const nscan = (root, mode, id, extra = {}) => drv.scan({ root, mode, id: id || '', extMap: EXT_MAP, showHidden: !!settings.showHidden, skipPrefix: drv.privateDir, downloadDir: settings.downloadPath, ...extra });
+  const nEntry = (e) => ({ name: e.name, path: e.path, isDir: e.isDir, size: e.size, mtime: e.mtime, hidden: e.name.startsWith('.'), cat: e.isDir ? 'folder' : catOf(e.name) });
+  let countsCache = null; // { at, value }
+  const dirty = () => { countsCache = null; };
   let shareClient = null;
 
-  const api = {
+  const api0 = {
     async info() {
       await drv.mkdir(store); await drv.mkdir(trash);
       const fs = await drv.statfs().catch(() => null);
@@ -97,7 +104,7 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
     },
     async stat(p) { const s = await drv.stat(p); return { path: p, name: basename(p), isDir: s.isDir, size: s.size, mtime: s.mtime, ctime: s.ctime || s.mtime, cat: s.isDir ? 'folder' : catOf(p) }; },
     async folderSize(p, id) { const s = newJob(id); try { return await sizeOf(p, s); } finally { endJob(id); } },
-    async hash(p) { const h = await createSHA256(); h.init(); const r = reader(p); for (;;) { const b = await r(1 << 20); if (!b.length) break; h.update(b); } return h.digest('hex'); },
+    async hash(p) { if (drv.hashNative) return drv.hashNative(p); const h = await createSHA256(); h.init(); const r = reader(p); for (;;) { const b = await r(1 << 20); if (!b.length) break; h.update(b); } return h.digest('hex'); },
     async mkdir(dir, name) { if (/[\\/:*?"<>|]/.test(name)) throw new Error('Invalid folder name'); const p = join(dir, name); if (await exists(p)) throw new Error('Already exists'); await drv.mkdir(p); return p; },
     async newFile(dir, name) { if (/[\\/:*?"<>|]/.test(name)) throw new Error('Invalid file name'); const p = join(dir, name); if (await exists(p)) throw new Error('Already exists'); const w = await drv.writer(p); await w.close(); return p; },
     async rename(p, n) { if (!n || /[\\/:*?"<>|]/.test(n)) throw new Error('Invalid name'); const d = join(dirname(p), n); if (d !== p && await exists(d)) throw new Error('A file with that name already exists'); await drv.rename(p, d); return d; },
@@ -132,29 +139,60 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
     async readText(p, max = 5 * 1024 * 1024) { const s = await drv.stat(p); if (s.size > max) throw new Error('File too large for the editor'); return new TextDecoder().decode(await drv.read(p, 0, s.size)); },
     async writeText(p, t) { await writeBytes(p, new TextEncoder().encode(t)); return true; },
     async readBytes(p, start = 0, len = 65536) { return drv.read(p, start, len); },
-    async search(root, q, id) { const sig = newJob(id); q = q.toLowerCase(); const out = []; try { for await (const e of walk(root, sig)) { const n = basename(e.p); if (!settings.showHidden && n.startsWith('.')) continue; if (n.toLowerCase().includes(q)) { out.push(entry(dirname(e.p), { name: n, isDir: e.dir, size: e.size, mtime: e.mtime })); if (out.length >= 2000) break; } } } catch (e) { if (e.message !== 'Cancelled') throw e; } finally { endJob(id); } return out; },
+    async search(root, q, id) {
+      if (NATIVE) { newJob(id); try { return (await nscan(root, 'search', id, { query: q, limit: 2000 })).items.map(nEntry); } finally { endJob(id); } } const sig = newJob(id); q = q.toLowerCase(); const out = []; try { for await (const e of walk(root, sig)) { const n = basename(e.p); if (!settings.showHidden && n.startsWith('.')) continue; if (n.toLowerCase().includes(q)) { out.push(entry(dirname(e.p), { name: n, isDir: e.dir, size: e.size, mtime: e.mtime })); if (out.length >= 2000) break; } } } catch (e) { if (e.message !== 'Cancelled') throw e; } finally { endJob(id); } return out; },
     async category(cat, id) {
+      if (NATIVE) { newJob(id); try { return (await nscan(drv.homeDir, 'category', id, { cat, limit: 5000 })).items.map(nEntry).sort((a, b) => b.mtime - a.mtime); } finally { endJob(id); } }
       const sig = newJob(id); const out = [];
       try { for await (const e of walk(drv.homeDir, sig)) { if (e.dir) continue; const n = basename(e.p); if (catOf(n) !== cat) continue; if (!settings.showHidden && e.p.includes('/.')) continue; out.push(entry(dirname(e.p), { name: n, isDir: false, size: e.size, mtime: e.mtime })); if (out.length >= 5000) break; } } catch (e) { if (e.message !== 'Cancelled') throw e; } finally { endJob(id); }
       return out.sort((a, b) => b.mtime - a.mtime);
     },
-    async categoryCounts() { const c = Object.fromEntries(Object.keys(CATS).map((k) => [k, 0])); for await (const e of walk(drv.homeDir)) if (!e.dir && !e.p.includes('/.')) { const k = catOf(e.p); if (k in c) c[k]++; } c.recycle = (await readJSON(tIndex, [])).length; c.logger = logged.length; return c; },
+    async categoryCounts() {
+      if (NATIVE) {
+        if (countsCache && Date.now() - countsCache.at < 120000) return { ...countsCache.value, recycle: (await readJSON(tIndex, [])).length, logger: logged.length };
+        const r = await nscan(drv.homeDir, 'counts', '');
+        const c = Object.fromEntries(Object.keys(CATS).map((k) => [k, r.byCat[k]?.count || 0]));
+        countsCache = { at: Date.now(), value: c };
+        return { ...c, recycle: (await readJSON(tIndex, [])).length, logger: logged.length };
+      } const c = Object.fromEntries(Object.keys(CATS).map((k) => [k, 0])); for await (const e of walk(drv.homeDir)) if (!e.dir && !e.p.includes('/.')) { const k = catOf(e.p); if (k in c) c[k]++; } c.recycle = (await readJSON(tIndex, [])).length; c.logger = logged.length; return c; },
     async analyze(root, id) {
+      if (NATIVE) {
+        newJob(id);
+        try {
+          const r = await nscan(root, 'analyze', id);
+          const byCat = Object.fromEntries(Object.entries(r.byCat).map(([k, v]) => [k, v.bytes]));
+          return { root, files: r.files, dirs: r.dirs, bytes: r.bytes, byCat, largest: r.largest.map((e) => ({ ...nEntry(e) })), folders: r.folders };
+        } finally { endJob(id); }
+      }
       const sig = newJob(id); const byCat = {}; const big = []; const folders = new Map(); let files = 0, bytes = 0, dirs = 0;
       try { for await (const e of walk(root, sig)) { if (e.dir) { dirs++; continue; } files++; bytes += e.size; const c = catOf(e.p); byCat[c] = (byCat[c] || 0) + e.size; big.push({ path: e.p, name: basename(e.p), size: e.size, mtime: e.mtime, cat: c }); if (big.length > 400) { big.sort((a, b) => b.size - a.size); big.length = 100; } const rel = e.p.slice(root.length).split('/').filter(Boolean); if (rel.length > 1) { const t = join(root, rel[0]); folders.set(t, (folders.get(t) || 0) + e.size); } if (files % 300 === 0) progress(id, { label: 'Analyzing', scanned: files, bytes }); } } finally { endJob(id); }
       big.sort((a, b) => b.size - a.size);
       return { root, files, dirs, bytes, byCat, largest: big.slice(0, 100), folders: [...folders].map(([p, s]) => ({ path: p, name: basename(p), size: s })).sort((a, b) => b.size - a.size).slice(0, 30) };
     },
     async duplicates(root, id) {
+      if (NATIVE) {
+        const sig = newJob(id);
+        try {
+          const { groups: sg } = await nscan(root, 'sizes', id);
+          const groups = []; let n = 0;
+          for (const g of sg) {
+            const m = new Map();
+            for (const p of g.paths) { chk(sig); const hsh = await drv.hashNative(p).catch(() => null); if (!hsh) continue; (m.get(hsh) || m.set(hsh, []).get(hsh)).push(p); if (++n % 10 === 0) progress(id, { label: 'Comparing', scanned: n }); }
+            for (const [hsh, l] of m) if (l.length > 1) groups.push({ hash: hsh, size: g.size, files: l.map((p) => ({ path: p, name: basename(p) })) });
+          }
+          return groups.sort((a, b) => b.size * (b.files.length - 1) - a.size * (a.files.length - 1));
+        } finally { endJob(id); }
+      }
       const sig = newJob(id); const bySize = new Map();
       try {
         for await (const e of walk(root, sig)) if (!e.dir && e.size >= 1024) { const l = bySize.get(e.size) || []; l.push(e.p); bySize.set(e.size, l); }
         const groups = []; let n = 0;
-        for (const [size, l] of bySize) { if (l.length < 2) continue; const m = new Map(); for (const p of l) { chk(sig); const h = await api.hash(p).catch(() => null); if (!h) continue; (m.get(h) || m.set(h, []).get(h)).push(p); if (++n % 10 === 0) progress(id, { label: 'Comparing', scanned: n }); } for (const [h, g] of m) if (g.length > 1) groups.push({ hash: h, size, files: g.map((p) => ({ path: p, name: basename(p) })) }); }
+        for (const [size, l] of bySize) { if (l.length < 2) continue; const m = new Map(); for (const p of l) { chk(sig); const h = await api0.hash(p).catch(() => null); if (!h) continue; (m.get(h) || m.set(h, []).get(h)).push(p); if (++n % 10 === 0) progress(id, { label: 'Comparing', scanned: n }); } for (const [h, g] of m) if (g.length > 1) groups.push({ hash: h, size, files: g.map((p) => ({ path: p, name: basename(p) })) }); }
         return groups.sort((a, b) => b.size * (b.files.length - 1) - a.size * (a.files.length - 1));
       } finally { endJob(id); }
     },
     async cleanerScan(id) {
+      if (NATIVE) { newJob(id); try { return (await nscan(drv.homeDir, 'cleaner', id)).cleaner; } finally { endJob(id); } }
       const sig = newJob(id); const g = { temp: [], logs: [], empty: [], oldDownloads: [], thumbs: [] };
       try {
         for await (const e of walk(drv.homeDir, sig)) {
@@ -240,7 +278,7 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
       try {
         for (const p of paths) {
           const st = await drv.stat(p);
-          if (st.isDir) { const kids = []; for await (const e of walk(p)) if (!e.dir) kids.push(e.p); await api.vaultHide(kids, id); await drv.rm(p, { recursive: true }); continue; }
+          if (st.isDir) { const kids = []; for await (const e of walk(p)) if (!e.dir) kids.push(e.p); await api0.vaultHide(kids, id); await drv.rm(p, { recursive: true }); continue; }
           const vid = rid(16); await drv.mkdir(join(store, vid.slice(0, 2))); const w = await drv.writer(blobPath(vid));
           try { await X.encryptStream({ read: reader(p), write: w.write, key: vKey, total: st.size, meta: { name: basename(p) }, onProgress: (d, t) => progress(id, { done: d, total: t, label: `Hiding ${basename(p)}` }) }); await w.close(); }
           catch (e) { await w.close(); await drv.rm(blobPath(vid), {}); throw e; }
@@ -275,7 +313,11 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
     async shareStop() { return { running: false }; },
     async shareConnect(url) { shareClient = url; return true; },
 
-    cancel: async (id) => { const j = jobs.get(id); if (j) j.aborted = true; return true; },
+    cancel: async (id) => { const j = jobs.get(id); if (j) j.aborted = true; if (drv.cancelScan) drv.cancelScan(id).catch(() => {}); return true; },
   };
-  return api;
+  // any mutation makes the cached library counts stale
+  for (const k of ['transfer', 'remove', 'encrypt', 'decrypt', 'vaultHide', 'vaultRestore', 'cleanerRun', 'trashRestore', 'trashEmpty', 'extract', 'zip', 'rename', 'newFile']) {
+    const f = api0[k]; api0[k] = async (...a) => { try { return await f(...a); } finally { dirty(); } };
+  }
+  return api0;
 }

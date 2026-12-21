@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "build": "node scripts/build.mjs --prod",
-    "test": "node test/xcrypt.test.mjs && node test/backend.test.mjs && node test/webcore.test.mjs",
+    "test": "node test/xcrypt.test.mjs && node test/backend.test.mjs && node test/webcore.test.mjs && node test/native-paths.test.mjs",
     "dist:win": "bash scripts/dist-win.sh",
     "android:sync": "node scripts/build.mjs --prod && npx cap sync android",
     "start": "node scripts/build.mjs && electron app"
