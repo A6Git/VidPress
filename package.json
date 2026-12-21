@@ -1,6 +1,6 @@
 {
   "name": "xfiler",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Xfiler — file manager with strong encryption, a hidden vault, archives and a crystal image viewer",
   "main": "index.js",
   "scripts": {

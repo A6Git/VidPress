@@ -276,12 +276,14 @@ async function settings(loc, view) {
       ${sw('loggerNotify', 'Notify about new files', 'Short message when the logger sees a new file')}
       ${sw('cleanHistoryOnExit', 'Forget open tabs on exit')}
     </div></div>
+    <div class="card"><h3>Diagnostics</h3><div class="rows"><div class="r"><div class="t"><div>Recent errors</div><small id="errs">${(() => { try { const l = JSON.parse(localStorage.getItem('xf.errors') || '[]'); return l.length ? l.slice(0, 8).map((x) => esc(new Date(x.t).toLocaleString() + ' — ' + x.m)).join('<br>') : 'None recorded'; } catch { return 'None recorded'; } })()}</small></div><button class="btn quiet" id="cperr">Copy</button></div></div></div>
     <div class="card"><h3>Help</h3><div class="rows"><a class="r" href="#" id="man">User manual</a><a class="r" href="#" id="abt">About Xfiler</a><a class="r" href="#" id="reset">Reset settings</a></div></div></div>`;
   const save = async (patch) => { A.S.settings = await call('setSettings', patch); if ('theme' in patch) A.applyTheme(); };
   $$('[data-k]', view).forEach((c) => { c.onchange = () => save({ [c.dataset.k]: c.checked }); });
   $$('[data-s]', view).forEach((c) => { c.onchange = () => save({ [c.dataset.s]: /^\d+$/.test(c.value) ? +c.value : c.value }); });
   $$('[data-dir]', view).forEach((b) => { b.onclick = async () => { const p = P().kind === 'desktop' ? await call('pickFolder') : await promptBox('Folder path', 'Full path', s[b.dataset.dir]); if (p) { await save({ [b.dataset.dir]: p }); settings(loc, view); } }; });
   $('#vault', view).onclick = () => A.go({ page: 'vault' });
+  $('#cperr', view).onclick = async () => { const t = `Xfiler ${XF_VERSION} (${P().kind}) ${navigator.userAgent}\n` + (localStorage.getItem('xf.errors') || '[]'); try { await navigator.clipboard.writeText(t); toast('Copied — paste it to the developer'); } catch { call('copyText', t).then(() => toast('Copied')).catch(() => toast('Copy failed', true)); } };
   $('#man', view).onclick = (e) => { e.preventDefault(); A.go({ page: 'help' }); };
   $('#abt', view).onclick = (e) => { e.preventDefault(); A.go({ page: 'about' }); };
   $('#reset', view).onclick = async (e) => { e.preventDefault(); if (await confirmBox('Reset settings?', 'Display, file and security preferences go back to defaults. The vault is not touched.', 'Reset')) { await save({ theme: 'ocean', showHidden: false, thumbnails: true, recycleBin: true, confirmDelete: true, zipLevel: 6, viewMode: 'grid', sortBy: 'name', sortDir: 'asc', crystalViewer: true }); settings(loc, view); } };

@@ -24,19 +24,17 @@ export async function initPlatform() {
   }
   // Android (Capacitor)
   const Cap = window.Capacitor;
-  let drv, kind;
+  let drv, kind, needsPermission = false;
   if (Cap && Cap.isNativePlatform && Cap.isNativePlatform()) {
     drv = capacitorDriver(Cap); await drv.init(); kind = 'android';
-    try {
-      const N = drv.native;
-      const { granted } = await N.hasAllFilesAccess();
-      if (!granted) fire('needPermission', {});
-    } catch {}
+    // returned as a flag (not an event) so the UI can't miss it during start-up
+    try { needsPermission = !(await drv.native.hasAllFilesAccess()).granted; } catch { needsPermission = true; }
   } else { drv = memoryDriver(); kind = 'demo'; }
   const core = createWebCore(drv, { emit: fire });
   let lastVaultUrl = null;
   return {
-    kind, core, driver: drv,
+    kind, core, driver: drv, needsPermission,
+    hasAllFiles: async () => (kind === 'android' ? (await drv.native.hasAllFilesAccess()).granted : true),
     call: async (m, ...a) => { const f = core[m]; if (!f) throw new Error(`Not available on ${kind}: ${m}`); return f(...a); },
     on: (ch, f) => listeners.set(ch, [...(listeners.get(ch) || []), f]),
     fileUrl: (p) => drv.url(p),

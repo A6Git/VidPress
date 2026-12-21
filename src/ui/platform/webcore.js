@@ -90,7 +90,9 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
   const saveV = async () => writeBytes(join(slot, 'index.xflr'), await X.encryptBytes(new TextEncoder().encode(JSON.stringify(vList)), { key: vKey, meta: { t: 'index' } }));
   const blobPath = (id) => join(join(slot, id.slice(0, 2)), id);
 
-  const kdfFor = (strength) => (strength && X.KDF_PRESETS[strength] ? (strength === 'paranoid' ? { memKiB: 131072, iterations: 6, parallelism: 1 } : X.KDF_PRESETS[strength]) : vkdf); // phones: paranoid capped at 128 MiB
+  // phone-safe presets: half the desktop memory, more passes; a WebView can't reliably get 256 MiB
+  const PHONE_KDF = { standard: { memKiB: 32768, iterations: 3, parallelism: 1 }, strong: { memKiB: 65536, iterations: 5, parallelism: 1 }, paranoid: { memKiB: 131072, iterations: 6, parallelism: 1 } };
+  const kdfFor = (strength) => (strength && PHONE_KDF[strength]) || vkdf;
   async function kfDigest(p) { if (!p) return null; const h = await createSHA256(); h.init(); const r = reader(p); let n = 0; for (;;) { const b = await r(1 << 20); if (!b.length) break; n += b.length; h.update(b); } if (!n) throw new Error('Key file is empty'); return h.digest('binary'); }
   async function expandFiles(paths, sig) { const out = []; for (const p of paths) { const st = await drv.stat(p); if (st.isDir) { for await (const e of walk(p, sig)) if (!e.dir) out.push(e.p); } else out.push(p); } return out; }
   const qhFile = join(drv.privateDir, 'quickhide.json');

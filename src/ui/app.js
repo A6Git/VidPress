@@ -35,12 +35,23 @@ const baseName = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
 const parentOf = (p) => { const s = sep(); const t = p.replace(/[\\/]+$/, ''); const i = t.lastIndexOf(s); if (i < 0) return null; const r = t.slice(0, i); return r === '' ? s : /^[A-Za-z]:$/.test(r) ? r + s : r; };
 
 /* ---------------- boot ---------------- */
+function installGuards() {
+  // Errors show on screen and are kept for Settings → Diagnostics, instead of a silent blank screen
+  const log = (m) => { try { const l = JSON.parse(localStorage.getItem('xf.errors') || '[]'); l.unshift({ t: Date.now(), m: String(m).slice(0, 500) }); localStorage.setItem('xf.errors', JSON.stringify(l.slice(0, 30))); } catch {} };
+  addEventListener('error', (e) => { log(e.message + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno); toast('Something went wrong: ' + e.message, true); });
+  addEventListener('unhandledrejection', (e) => { const m = e.reason?.message || String(e.reason); if (/Cancelled/.test(m)) return; log(m); toast(m, true); });
+  if (isTouch) {
+    document.documentElement.classList.add('touch');
+    document.addEventListener('contextmenu', (e) => { if (!/INPUT|TEXTAREA/.test(e.target.tagName)) e.preventDefault(); });
+  }
+}
 async function boot() {
+  installGuards();
   S.P = await initPlatform();
   S.P.on('progress', onProgress);
   S.P.on('logger', (it) => { S.counts.logger = (S.counts.logger || 0) + 1; if (S.settings?.loggerNotify) toast(`New file: ${it.name}`); });
   S.P.on('vault', () => { toast('Vault locked'); if (tab()?.page === 'vault') render(); });
-  S.P.on('needPermission', () => { S.needPerm = true; render(); });
+  S.needPerm = !!S.P.needsPermission;
   S.info = await call('info');
   S.settings = await call('getSettings');
   try { S.favorites = JSON.parse(localStorage.getItem('xf.fav') || 'null') || S.info.known.slice(0, 4).map((k) => k.path); } catch { S.favorites = []; }
@@ -52,7 +63,7 @@ async function boot() {
   if (S.settings.appLock && S.settings.lockHash) await lockScreen();
   render();
   refreshCounts();
-  bindKeys(); bindRipple();
+  bindKeys(); bindRipple(); bindSwipe();
   S.P.onBack?.(androidBack);
   S.P.onResume?.(async () => { if (S.needPerm) { try { const r = await S.P.driver.native.hasAllFilesAccess(); if (r.granted) { S.needPerm = false; S.info = await call('info'); S.classified = null; render(); refreshCounts(); } } catch {} } });
   if (S.P.kind === 'desktop') { const f = await call('launchFile').catch(() => null); if (f) { openDir(parentOf(f)); decryptPaths([f]); } }
@@ -107,7 +118,17 @@ function buildShell() {
       <button class="ibtn" data-a="more" aria-label="More">${icon('more')}</button>
     </header>
     <main class="main"><div class="view" tabindex="-1"></div></main>
+    <nav class="bnav" aria-label="Main">
+      <button data-b='{"page":"home"}'>${icon('home')}<span>Home</span></button>
+      <button data-b='{"files":1}'>${icon('folder')}<span>Files</span></button>
+      <button data-b='{"page":"collections"}'>${icon('crystal')}<span>Sorted</span></button>
+      <button data-b='{"page":"vault"}'>${icon('vault')}<span>Vault</span></button>
+      <button data-b='{"tools":1}'>${icon('menu')}<span>More</span></button>
+    </nav>
+    <button class="fab" aria-label="New folder or file">${icon('plus')}</button>
     <div class="scrim"></div></div>`));
+  $$('.bnav [data-b]').forEach((b) => { b.onclick = () => { const v = JSON.parse(b.dataset.b); if (v.tools) { $('.rail').classList.add('open'); $('.scrim').classList.add('on'); return; } if (v.files) return go({ dir: S.info.home }); go(v); }; });
+  $('.fab').onclick = (e) => browserAction('new', { currentTarget: { getBoundingClientRect: () => ({ left: innerWidth - 150, bottom: innerHeight - 240 }) } });
   $('.menu-btn').onclick = () => { $('.rail').classList.add('open'); $('.scrim').classList.add('on'); };
   $('.scrim').onclick = closeRail;
   $('[data-a=search]').onclick = searchPrompt;
@@ -153,20 +174,33 @@ function renderTabs() {
   $$('.tab[data-i]', host).forEach((b) => { b.onclick = (e) => { if (e.target.closest('[data-x]')) return; S.active = +b.dataset.i; S.sel.clear(); render(); }; b.querySelector('.ic').style.cssText = 'width:16px;height:16px'; });
   $$('[data-x]', host).forEach((x) => { x.onclick = () => { const i = +x.dataset.x; S.tabs.splice(i, 1); if (S.active >= S.tabs.length) S.active = S.tabs.length - 1; saveTabs(); render(); }; });
   $('.tab.add', host).onclick = () => go({ page: 'home' }, { newTabFlag: true });
+  $('.tab.on', host)?.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 export async function render() {
   renderTabs(); renderRail();
   const l = tab().loc; const view = $('.view');
   S.P.setSecure?.(l.page === 'vault');
+  const key = l.page === 'home' ? 'home' : l.page === 'collections' || l.collection ? 'collections' : l.page === 'vault' ? 'vault' : l.dir ? 'files' : '';
+  $$('.bnav [data-b]').forEach((b) => b.classList.toggle('on', (b.dataset.b.includes('"home"') && key === 'home') || (b.dataset.b.includes('files') && key === 'files') || (b.dataset.b.includes('collections') && key === 'collections') || (b.dataset.b.includes('vault') && key === 'vault')));
+  document.body.classList.toggle('in-dir', !!l.dir);
+  let dots = $('.tabdots'); if (!dots) { dots = h('<div class="tabdots" aria-hidden="true"></div>'); $('.main').append(dots); }
+  dots.innerHTML = S.tabs.length > 1 ? S.tabs.map((_, i) => `<i class="${i === S.active ? 'on' : ''}"></i>`).join('') : '';
   $$('.selbar,.pastebar').forEach((e) => e.remove());
   view.scrollTop = 0;
   try {
+    if (S.needPerm && !l.page) return permissionGate(view);
     if (l.page === 'home') return renderHome();
     if (l.page) return pages.render(l, view, api);
     if (l.dir || l.cat || l.search || l.collection) return renderBrowser();
   } catch (e) { errToast(e); }
 }
 
+function permissionGate(view) {
+  view.innerHTML = `<div class="page"><div class="vault-gate"><div class="seal">${icon('shield')}</div><h2>Allow Xfiler to manage your files</h2>
+    <p class="lead" style="margin:6px auto 18px">Android only lets file managers see your folders after you switch on <b>All files access</b>. Tap the button, turn on the switch for Xfiler, then come back.</p>
+    <p><button class="btn brass" id="grant">${icon('shield')}Open the permission screen</button></p><p class="lead" style="font-size:13px">Xfiler works offline and never uploads your files.</p></div></div>`;
+  $('#grant', view).onclick = () => S.P.requestAllFiles();
+}
 /* ---------------- home ---------------- */
 async function renderHome() {
   const view = $('.view'); const c = S.counts || {}; const d0 = S.info.drives[0] || {};
@@ -203,7 +237,7 @@ async function renderHome() {
     </div></div>
   </div>`;
   $$('[data-go]', view).forEach((el) => { el.onclick = (e) => go(JSON.parse(el.dataset.go), { newTabFlag: e.ctrlKey || e.metaKey }); });
-  const g = $('#grant', view); if (g) g.onclick = async () => { await S.P.requestAllFiles(); S.needPerm = false; S.info = await call('info'); render(); };
+  const g = $('#grant', view); if (g) g.onclick = () => S.P.requestAllFiles();
   if (S.lastAnalysis && d0.total) drawBand(S.lastAnalysis, d0);
 }
 export function drawBand(an, d0) {
@@ -252,6 +286,9 @@ async function renderBrowser() {
     const s = sep(); const parts = dir.split(/[\\/]/).filter(Boolean); let acc = dir.startsWith('/') ? '' : '';
     const segs = parts.map((p, i) => { acc = i === 0 ? (dir.startsWith('/') ? '/' + p : p + (s === '\\' ? '\\' : '')) : joinP(acc, p); return { name: p, path: acc }; });
     if (dir.startsWith('/')) segs.unshift({ name: '/', path: '/' });
+    if (S.P.kind !== 'desktop' && (dir === S.info.home || dir.startsWith(S.info.home + '/'))) { // Android: start at "Internal storage"
+      const depth = S.info.home.split('/').filter(Boolean).length; segs.splice(0, depth + 1, { name: 'Internal storage', path: S.info.home });
+    }
     crumbs = segs.map((sg, i) => `${i ? `<span class="sep">${icon('fwd')}</span>` : ''}<button data-p="${esc(sg.path)}">${esc(sg.name === '/' ? 'Root' : sg.name)}</button>`).join('');
   } else crumbs = `<button>${esc(title)} · ${S.items.length.toLocaleString()} items</button>`;
   view.innerHTML = `<div class="crumbs"><button class="ibtn sm" data-a="back" aria-label="Back">${icon('back')}</button>${dir ? `<button class="ibtn sm" data-a="up" aria-label="Up one folder">${icon('up')}</button>` : ''}${crumbs}<span class="spacer"></span>
@@ -270,11 +307,14 @@ async function renderBrowser() {
   if (files) {
     files.onclick = (e) => { const el = e.target.closest('.item'); if (!el) { S.sel.clear(); paintSel(); } else itemClick(+el.dataset.i, e); };
     files.ondblclick = (e) => { const el = e.target.closest('.item'); if (el && !isTouch) openItem(S.items[+el.dataset.i]); };
-    files.oncontextmenu = (e) => { e.preventDefault(); const el = e.target.closest('.item'); if (el) { const i = +el.dataset.i; if (!S.sel.has(i)) { S.sel.clear(); S.sel.add(i); paintSel(); } } itemMenu(e.clientX, e.clientY); };
+    files.oncontextmenu = (e) => { e.preventDefault(); if (isTouch) return; /* touch: long-press handled below */ const el = e.target.closest('.item'); if (el) { const i = +el.dataset.i; if (!S.sel.has(i)) { S.sel.clear(); S.sel.add(i); paintSel(); } } itemMenu(e.clientX, e.clientY); };
     files.onkeydown = (e) => { const el = e.target.closest('.item'); if (!el) return; if (e.key === 'Enter') openItem(S.items[+el.dataset.i]); if (e.key === ' ') { e.preventDefault(); toggleSel(+el.dataset.i); } };
-    let pressT; files.addEventListener('touchstart', (e) => { const el = e.target.closest('.item'); if (!el) return; pressT = setTimeout(() => { pressT = null; toggleSel(+el.dataset.i); navigator.vibrate?.(15); }, 450); }, { passive: true });
-    files.addEventListener('touchend', (e) => { if (pressT === null) e.preventDefault(); clearTimeout(pressT); }, { passive: false });
-    files.addEventListener('touchmove', () => clearTimeout(pressT), { passive: true });
+    // Android-style long-press: enters selection mode with a short vibration; a moving finger cancels it
+    let pressT, sx = 0, sy = 0, longFired = false;
+    files.addEventListener('touchstart', (e) => { const el = e.target.closest('.item'); if (!el) return; longFired = false; sx = e.touches[0].clientX; sy = e.touches[0].clientY; clearTimeout(pressT); pressT = setTimeout(() => { longFired = true; if (!S.sel.has(+el.dataset.i)) toggleSel(+el.dataset.i); try { navigator.vibrate?.(18); } catch {} }, 420); }, { passive: true });
+    files.addEventListener('touchmove', (e) => { if (Math.hypot(e.touches[0].clientX - sx, e.touches[0].clientY - sy) > 10) clearTimeout(pressT); }, { passive: true });
+    files.addEventListener('touchend', (e) => { clearTimeout(pressT); if (longFired) { e.preventDefault(); longFired = false; } }, { passive: false });
+    files.addEventListener('touchcancel', () => clearTimeout(pressT), { passive: true });
   }
   if (animateItems) { $$('.files .item', view).slice(0, 40).forEach((el) => el.classList.add('enter')); animateItems = false; }
   paintSel();
@@ -289,14 +329,15 @@ function itemClick(i, e) {
 function toggleSel(i) { S.sel.has(i) ? S.sel.delete(i) : S.sel.add(i); S.lastClick = i; paintSel(); }
 const selected = () => [...S.sel].map((i) => S.items[i]).filter(Boolean);
 function paintSel() {
+  document.body.classList.toggle('selecting', S.sel.size > 0);
   $$('.item').forEach((el) => { const on = S.sel.has(+el.dataset.i); el.classList.toggle('sel', on); el.setAttribute('aria-selected', on); });
   $$('.selbar,.pastebar').forEach((e) => e.remove());
   const main = $('.main');
   if (S.sel.size) {
     const one = S.sel.size === 1 ? selected()[0] : null;
-    const bar = h(`<div class="selbar" role="toolbar" aria-label="Selection actions"><span class="count">${S.sel.size} selected</span>
+    const bar = h(`<div class="selbar" role="toolbar" aria-label="Selection actions"><button data-s="none" aria-label="Clear selection">${icon('close')}</button><span class="count">${S.sel.size} selected</span>
       <button data-s="copy">${icon('copy')}Copy</button><button data-s="cut">${icon('cut')}Cut</button><button data-s="delete">${icon('trash')}Delete</button>
-      ${one ? `<button data-s="rename">${icon('rename')}Rename</button>` : ''}<button data-s="lock">${icon('lock')}Encrypt</button><button data-s="hide">${icon('eyeoff')}Hide</button><button data-s="more">${icon('more')}More</button><button data-s="all">${icon('check')}All</button><button data-s="none">${icon('close')}</button></div>`);
+      ${one ? `<button data-s="rename">${icon('rename')}Rename</button>` : ''}<button data-s="lock">${icon('lock')}Encrypt</button><button data-s="hide">${icon('eyeoff')}Hide</button><button data-s="more">${icon('more')}More</button><button data-s="all">${icon('check')}All</button></div>`);
     $$('button', bar).forEach((b) => { b.onclick = (e) => selAction(b.dataset.s, e); });
     main.append(bar);
   } else if (S.clip && tab().loc.dir) {
@@ -525,6 +566,30 @@ async function searchPrompt() {
   const q = await promptBox('Search', `Find files by name in ${baseName(root) || root}`, '');
   if (q) go({ search: q, root });
 }
+/** Swipe left/right on the content to move between open tabs (like Chrome or a pager). */
+function switchTab(delta) {
+  const n = S.active + delta;
+  if (n < 0 || n >= S.tabs.length) return false;
+  S.active = n; S.sel.clear(); saveTabs(); animateItems = true;
+  transition(delta > 0 ? 'fwd' : 'back', render);
+  try { navigator.vibrate?.(8); } catch {}
+  return true;
+}
+function bindSwipe() {
+  const view = $('.main'); let st = null;
+  view.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || S.tabs.length < 2) { st = null; return; }
+    const t = e.touches[0];
+    // leave screen edges to Android's back gesture, and ignore sideways-scrolling strips
+    if (t.clientX < 28 || t.clientX > innerWidth - 28 || e.target.closest('.crumbs,.selbar,.pastebar,.seg,.strip,.kfrow,textarea,input,.viewer')) { st = null; return; }
+    st = { x: t.clientX, y: t.clientY, at: Date.now() };
+  }, { passive: true });
+  view.addEventListener('touchend', (e) => {
+    if (!st) return; const t = e.changedTouches[0]; const dx = t.clientX - st.x, dy = t.clientY - st.y; const dt = Date.now() - st.at; st = null;
+    if (dt > 600 || Math.abs(dx) < 70 || Math.abs(dy) > Math.abs(dx) * 0.6 || $('.modal-wrap,.viewer')) return;
+    if (!switchTab(dx < 0 ? 1 : -1)) toast(dx < 0 ? 'Last tab' : 'First tab');
+  }, { passive: true });
+}
 function bindRipple() {
   // Ripple drawn in a separate fixed layer, so the pressed element's DOM/layout never changes mid-click.
   document.addEventListener('pointerdown', (e) => {
@@ -550,6 +615,7 @@ function bindKeys() {
     else if (mod && e.key === 't') { e.preventDefault(); go({ page: 'home' }, { newTabFlag: true }); }
     else if (mod && e.key === 'w' && S.tabs.length > 1) { e.preventDefault(); S.tabs.splice(S.active, 1); S.active = Math.max(0, S.active - 1); render(); }
     else if (e.key === 'F5') { e.preventDefault(); render(); }
+    else if (e.ctrlKey && e.key === 'Tab') { e.preventDefault(); switchTab(e.shiftKey ? -1 : 1) || (S.active = e.shiftKey ? S.tabs.length - 1 : 0, render()); }
     else if (l.dir || l.cat || l.search || l.collection) {
       if (mod && e.key === 'a') { e.preventDefault(); S.items.forEach((_, i) => S.sel.add(i)); paintSel(); }
       else if (mod && (e.key === 'c' || e.key === 'x') && S.sel.size) selAction(e.key === 'c' ? 'copy' : 'cut');

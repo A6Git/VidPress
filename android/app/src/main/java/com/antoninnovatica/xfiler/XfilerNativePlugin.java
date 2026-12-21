@@ -112,7 +112,7 @@ public class XfilerNativePlugin extends Plugin {
             r.put("data", Base64.encodeToString(buf, Base64.NO_WRAP));
             r.put("size", size);
             call.resolve(r);
-        } catch (Exception e) { call.reject(e.getMessage(), e); }
+        } catch (Throwable e) { call.reject(errText(e)); }
     }
 
     @PluginMethod
@@ -130,7 +130,7 @@ public class XfilerNativePlugin extends Plugin {
                 out.getFD().sync();
             }
             call.resolve();
-        } catch (Exception e) { call.reject(e.getMessage(), e); }
+        } catch (Throwable e) { call.reject(errText(e)); }
     }
 
     @PluginMethod
@@ -147,7 +147,7 @@ public class XfilerNativePlugin extends Plugin {
             }
             f.getFD().sync();
             call.resolve();
-        } catch (Exception e) { call.reject(e.getMessage(), e); }
+        } catch (Throwable e) { call.reject(errText(e)); }
     }
 
     @PluginMethod
@@ -175,7 +175,7 @@ public class XfilerNativePlugin extends Plugin {
             getContext().startActivity(Intent.createChooser(i, "Open with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             call.resolve();
         } catch (ActivityNotFoundException e) { call.reject("No app can open this file");
-        } catch (Exception e) { call.reject(e.getMessage(), e); }
+        } catch (Throwable e) { call.reject(errText(e)); }
     }
 
     /** Block screenshots / recents thumbnail while sensitive screens (vault) are open. */
@@ -193,6 +193,9 @@ public class XfilerNativePlugin extends Plugin {
 
     private final ExecutorService pool = Executors.newFixedThreadPool(2);
     private final Map<String, Boolean> cancelled = new ConcurrentHashMap<>();
+
+    /** Never let a background failure (incl. OutOfMemoryError) kill the app — report it to JS instead. */
+    private static String errText(Throwable e) { String m = e.getMessage(); return e.getClass().getSimpleName() + (m != null ? ": " + m : ""); }
 
     private static boolean skipDir(File d) {
         String p = d.getAbsolutePath();
@@ -218,7 +221,7 @@ public class XfilerNativePlugin extends Plugin {
                     arr.put(o);
                 }
                 JSObject r = new JSObject(); r.put("items", arr); call.resolve(r);
-            } catch (Exception e) { call.reject(e.getMessage(), e); }
+            } catch (Throwable e) { call.reject(errText(e)); }
         });
     }
 
@@ -391,7 +394,7 @@ public class XfilerNativePlugin extends Plugin {
                 }
                 r.put("items", hits);
                 call.resolve(r);
-            } catch (Exception e) { cancelled.remove(id); call.reject(e.getMessage(), e); }
+            } catch (Throwable e) { cancelled.remove(id); call.reject(errText(e)); }
         });
     }
     private static boolean isLink(String p) {
@@ -421,7 +424,7 @@ public class XfilerNativePlugin extends Plugin {
                 StringBuilder sb = new StringBuilder();
                 for (byte b : md.digest()) sb.append(String.format("%02x", b));
                 JSObject r = new JSObject(); r.put("hash", sb.toString()); call.resolve(r);
-            } catch (Exception e) { call.reject(e.getMessage(), e); }
+            } catch (Throwable e) { call.reject(errText(e)); }
         });
     }
 
@@ -455,7 +458,7 @@ public class XfilerNativePlugin extends Plugin {
                     bm.recycle();
                 }
                 JSObject r = new JSObject(); r.put("path", out.getAbsolutePath()); call.resolve(r);
-            } catch (Exception e) { call.reject(e.getMessage(), e); }
+            } catch (Throwable e) { call.reject(errText(e)); }
         });
     }
 }

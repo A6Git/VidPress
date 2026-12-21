@@ -9,7 +9,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         // CI passes XFILER_VERSION_CODE (monotonic run number) so every build can upgrade the last one
         versionCode Integer.parseInt(System.getenv("XFILER_VERSION_CODE") ?: "1")
-        versionName "2.0.0"
+        versionName "2.0.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

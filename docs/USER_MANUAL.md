@@ -4,10 +4,18 @@ Xfiler is a file manager for Windows and Android, made by **AntonInnovaticA Labs
 
 ## Getting started
 
-- **Windows:** run `Xfiler-Setup-2.0.0.exe`, pick an install folder, and open Xfiler from the Start menu or the desktop shortcut.
+- **Windows:** run `Xfiler-Setup-2.0.1.exe`, pick an install folder, and open Xfiler from the Start menu or the desktop shortcut.
 - **Android:** install `Xfiler.apk`. On first launch, tap **Allow access** and turn on **All files access** for Xfiler. Without it, Android only lets Xfiler see its own folder.
 
-On Android, the phone's **back** button closes menus, dialogs and the viewer first, then goes back through folders, and finally to Home.
+### Using Xfiler on Android
+
+- **First start:** Xfiler shows *Allow Xfiler to manage your files*. Tap **Open the permission screen**, switch on **All files access**, and come back — your folders appear straight away.
+- **Bottom bar:** Home · Files · Sorted (smart collections) · Vault · More (the full menu).
+- **Tap** opens a file or folder. **Long-press** starts selecting (you feel a short buzz); then tap more items to add them. The ✕ at the left of the selection bar clears it.
+- **+ button** (bottom right, inside folders): new folder, new text file, create key file.
+- **Swipe left or right** on the screen to move between open tabs; the dots above the bottom bar show which tab you are on. Swipes that start at the very edge of the screen are left to Android's own back gesture.
+- The phone's **back** button closes menus, dialogs and the viewer first, then goes back through folders, then to Home.
+- If anything goes wrong, a message appears at the bottom of the screen; **Settings → Diagnostics → Copy** collects the details to send to us.
 
 The screen has three parts:
 
@@ -209,5 +217,5 @@ Folder scans for Analyze, Smart collections, Cleaner, Duplicates, Search and the
 
 ## About
 
-Xfiler 2.0 · © AntonInnovaticA Labs, Tirunelveli, Tamil Nadu, India.
+Xfiler 2.0.1 · © AntonInnovaticA Labs, Tirunelveli, Tamil Nadu, India.
 Built with Electron, Capacitor, fflate, hash-wasm and the Anek Latin typeface by Ek Type.
