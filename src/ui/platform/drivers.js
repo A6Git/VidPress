@@ -70,6 +70,8 @@ function seedDemo(d) {
   d._put(`${H}/Music/Nadhaswaram.wav`, wavTone(440), t - 9 * day);
   d._put(`${H}/Music/Veena loop.wav`, wavTone(523), t - 11 * day);
   d._put(`${H}/.thumbnails/cache_01.bin`, new Uint8Array(30000), t - 5 * day);
+  // performance testing: ?bench=N adds N photos to DCIM/Bench
+  try { const n = +(new URLSearchParams(globalThis.location?.search || '').get('bench') || 0); for (let i = 0; i < Math.min(n, 20000); i++) d._put(`${H}/DCIM/Bench/IMG_${String(i).padStart(5, '0')}.svg`, svgPhoto(i, 800, 600), t - i * 60000); } catch {}
 }
 function wavTone(f, secs = 2, rate = 22050) {
   const n = secs * rate; const buf = new ArrayBuffer(44 + n * 2); const v = new DataView(buf);

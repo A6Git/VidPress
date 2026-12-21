@@ -416,3 +416,31 @@ html.touch .ibtn { width: 44px; height: 44px; }
 @media (max-width: 899px) { .app { grid-template-columns: minmax(0, 1fr); } }
 .topbar, .main, .bnav { min-width: 0; }
 .tabs { scroll-behavior: smooth; }
+
+/* =====================  Performance  ===================== */
+/* Transitions move and fade only — blurring a full-screen snapshot is very costly on phones */
+@keyframes xf-out { to { opacity: 0; transform: translateX(-3%) scale(.985); } }
+@keyframes xf-in { from { opacity: 0; transform: translateX(5%) scale(.99); } }
+@keyframes xf-out-back { to { opacity: 0; transform: translateX(3%) scale(.985); } }
+@keyframes xf-in-back { from { opacity: 0; transform: translateX(-5%) scale(.99); } }
+::view-transition-old(root) { animation-duration: .16s; }
+::view-transition-new(root) { animation-duration: .3s; }
+@keyframes xf-zoomin { from { opacity: 0; transform: translate(-50%, -50%) scale(.96); } }
+
+/* Off-screen items are not laid out or painted until scrolled near */
+.files.grid .item { content-visibility: auto; contain-intrinsic-size: auto 150px; }
+.files.list .item { content-visibility: auto; contain-intrinsic-size: auto 58px; }
+.files .item { transition: none; }
+.view { contain: strict; will-change: scroll-position; }
+
+/* Phones: glass only on the two bars; cards get a solid frosted colour (no live blur per card) */
+html.touch [data-theme] .card, html.touch .card, html.touch .tile, html.touch .coll, html.touch .vcell, html.touch .crumbs, html.touch .job, html.touch .modal, html.touch .ctx, html.touch .rail {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: 0 1px 2px rgba(10, 25, 45, .06) !important;
+}
+html.touch[data-theme='crystal'] { --surface: rgba(255, 255, 255, .82); --surface-2: rgba(246, 249, 251, .9); }
+html.touch[data-theme='crystal-night'] { --surface: rgba(20, 36, 58, .92); --surface-2: rgba(255, 255, 255, .06); }
+html.touch[data-theme^='crystal'] .chest { backdrop-filter: none; -webkit-backdrop-filter: none; }
+html.touch[data-theme^='crystal'] .topbar, html.touch[data-theme^='crystal'] .bnav { backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+html.touch[data-theme^='crystal'] body { background-attachment: scroll; }
+html.touch .coll::after { display: none; }
+html.touch .files .item.enter { animation-duration: .24s; animation-delay: calc(var(--i) * 8ms); }

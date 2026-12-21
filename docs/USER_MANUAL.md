@@ -4,7 +4,7 @@ Xfiler is a file manager for Windows and Android, made by **AntonInnovaticA Labs
 
 ## Getting started
 
-- **Windows:** run `Xfiler-Setup-2.0.1.exe`, pick an install folder, and open Xfiler from the Start menu or the desktop shortcut.
+- **Windows:** run `Xfiler-Setup-2.0.2.exe`, pick an install folder, and open Xfiler from the Start menu or the desktop shortcut.
 - **Android:** install `Xfiler.apk`. On first launch, tap **Allow access** and turn on **All files access** for Xfiler. Without it, Android only lets Xfiler see its own folder.
 
 ### Using Xfiler on Android
@@ -203,6 +203,8 @@ Screens slide and fade into each other, buttons ripple where you press, and dial
 
 Folder scans for Analyze, Smart collections, Cleaner, Duplicates, Search and the library counts run in native Android code on a background thread, with one call per scan. App-private folders (`Android/data`, `Android/obb`) are skipped. Grid thumbnails are small cached previews instead of full photos. Library counts are cached for two minutes and refreshed after you change files.
 
+Big folders open instantly: Xfiler draws the first screenful at once and adds the rest in small batches while you scroll, and items off-screen are not drawn at all. On phones the glass effect is kept to the top and bottom bars (cards use a solid frosted colour), and screen transitions only slide and fade, so scrolling stays smooth on mid-range phones.
+
 ## Troubleshooting
 
 | Problem | What to do |
@@ -217,5 +219,5 @@ Folder scans for Analyze, Smart collections, Cleaner, Duplicates, Search and the
 
 ## About
 
-Xfiler 2.0.1 · © AntonInnovaticA Labs, Tirunelveli, Tamil Nadu, India.
+Xfiler 2.0.2 · © AntonInnovaticA Labs, Tirunelveli, Tamil Nadu, India.
 Built with Electron, Capacitor, fflate, hash-wasm and the Anek Latin typeface by Ek Type.

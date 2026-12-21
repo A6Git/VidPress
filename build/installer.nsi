@@ -5,7 +5,7 @@ Unicode true
 !define APP "Xfiler"
 !define COMPANY "AntonInnovaticA Labs"
 !ifndef VERSION
-  !define VERSION "2.0.1"
+  !define VERSION "2.0.2"
 !endif
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.antoninnovatica.xfiler"
 Name "${APP}"

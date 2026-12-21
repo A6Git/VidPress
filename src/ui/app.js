@@ -41,7 +41,7 @@ function installGuards() {
   addEventListener('error', (e) => { log(e.message + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno); toast('Something went wrong: ' + e.message, true); });
   addEventListener('unhandledrejection', (e) => { const m = e.reason?.message || String(e.reason); if (/Cancelled/.test(m)) return; log(m); toast(m, true); });
   if (isTouch) {
-    document.documentElement.classList.add('touch');
+    document.documentElement.classList.add('touch'); document.body.classList.add('touch');
     document.addEventListener('contextmenu', (e) => { if (!/INPUT|TEXTAREA/.test(e.target.tagName)) e.preventDefault(); });
   }
 }
@@ -62,7 +62,7 @@ async function boot() {
   buildShell();
   if (S.settings.appLock && S.settings.lockHash) await lockScreen();
   render();
-  refreshCounts();
+  setTimeout(refreshCounts, 1200);
   bindKeys(); bindRipple(); bindSwipe();
   S.P.onBack?.(androidBack);
   S.P.onResume?.(async () => { if (S.needPerm) { try { const r = await S.P.driver.native.hasAllFilesAccess(); if (r.granted) { S.needPerm = false; S.info = await call('info'); S.classified = null; render(); refreshCounts(); } } catch {} } });
@@ -249,11 +249,31 @@ export function drawBand(an, d0) {
 }
 
 /* ---------------- browser ---------------- */
+const CHUNK = 60;
+let thumbIO = null;
+function itemHtml(it, i, showParent) {
+  return `<div class="item ${it.hidden ? 'hiddenf' : ''} ${S.clip?.mode === 'cut' && S.clip.paths.includes(it.path) ? 'cut' : ''}" role="option" tabindex="0" data-i="${i}" style="--i:${Math.min(i, 24)}" title="${esc(it.name)}"><span class="tick">${icon('check')}</span><div class="thumb">${thumbHtml(it)}</div><div><div class="nm">${esc(it.name)}</div>${showParent ? `<div class="sub">${esc(parentOf(it.path) || '')}</div>` : ''}</div><div class="meta">${it.isDir ? '' : fmtSize(it.size) + '<br>'}${fmtDate(it.mtime)}</div></div>`;
+}
+function bindThumbs(root, from = 0) {
+  const view = $('.view');
+  if (S.P.lazyThumbs) {
+    thumbIO = thumbIO || new IntersectionObserver((ents) => { for (const en of ents) { if (!en.isIntersecting) continue; const img = en.target; thumbIO.unobserve(img);
+      S.P.thumb(img.dataset.th).then((u) => { if (u) { img.src = u; img.style.opacity = 1; } else img.onerror(); }).catch(() => img.onerror && img.onerror()); } }, { root: view, rootMargin: '400px' });
+    $$('img[data-th]:not([data-b])', root).forEach((img) => { img.dataset.b = 1; thumbIO.observe(img); });
+  }
+  $$('.thumb img:not([data-e])', root).forEach((img) => { img.dataset.e = 1; img.onerror = () => { const it = S.items[+img.closest('.item').dataset.i]; if (it) img.replaceWith(h(fileIcon(it))); }; });
+}
 function sortItems(items) {
   const { sortBy, sortDir } = S.settings; const m = sortDir === 'desc' ? -1 : 1;
   return items.sort((a, b) => (b.isDir - a.isDir) || m * (sortBy === 'size' ? a.size - b.size : sortBy === 'date' ? a.mtime - b.mtime : sortBy === 'type' ? (extOf(a.name).localeCompare(extOf(b.name)) || a.name.localeCompare(b.name, undefined, { numeric: true })) : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })));
 }
+const iconCache = new Map();
 function fileIcon(it) {
+  const ck = it.isDir ? 'd:' + (S.settings.showFolderIcons ? it.name.toLowerCase() : '') : 'f:' + extOf(it.name) + ':' + it.cat;
+  if (iconCache.has(ck)) return iconCache.get(ck);
+  const out = fileIconRaw(it); iconCache.set(ck, out); return out;
+}
+function fileIconRaw(it) {
   const meta = CAT_META[it.cat] || CAT_META.other;
   if (it.isDir) return `<svg class="fico" viewBox="0 0 48 48" aria-hidden="true"><path d="M4 12a3 3 0 0 1 3-3h11l4 4h19a3 3 0 0 1 3 3v21a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3z" fill="#d4a23a"/><path d="M4 18h40v19a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3z" fill="#e6b84f"/>${S.settings.showFolderIcons && /^(dcim|camera|pictures|download|downloads|music|movies|videos|documents|desktop)$/i.test(it.name) ? `<g transform="translate(15 20) scale(.75)" fill="none" stroke="#7a5510" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="${({ dcim: 'M4 7h4l2-2h4l2 2h4v12H4zM12 10a3 3 0 1 0 0 6a3 3 0 0 0 0-6z', camera: 'M4 7h4l2-2h4l2 2h4v12H4zM12 10a3 3 0 1 0 0 6a3 3 0 0 0 0-6z', pictures: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4', download: 'M12 4v11M7 10l5 5 5-5M5 20h14', downloads: 'M12 4v11M7 10l5 5 5-5M5 20h14', music: 'M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0a3 3 0 0 1 6 0z', movies: 'M4 6h12v12H4zM16 10l4-2.5v9L16 14', videos: 'M4 6h12v12H4zM16 10l4-2.5v9L16 14', documents: 'M7 3h7l5 5v12H6V3zM9 12h7M9 16h5', desktop: 'M3 4h18v12H3zM8 20h8' })[it.name.toLowerCase()]}"/></g>` : ''}</svg>`;
   const ext = extOf(it.name).slice(0, 4).toUpperCase();
@@ -293,14 +313,29 @@ async function renderBrowser() {
   } else crumbs = `<button>${esc(title)} · ${S.items.length.toLocaleString()} items</button>`;
   view.innerHTML = `<div class="crumbs"><button class="ibtn sm" data-a="back" aria-label="Back">${icon('back')}</button>${dir ? `<button class="ibtn sm" data-a="up" aria-label="Up one folder">${icon('up')}</button>` : ''}${crumbs}<span class="spacer"></span>
     <div class="toolbar">${dir ? `<button class="ibtn sm" data-a="new" aria-label="New">${icon('plus')}</button>` : ''}<button class="ibtn sm" data-a="sort" aria-label="Sort">${icon('sort')}</button><button class="ibtn sm" data-a="view" aria-label="Toggle view">${icon(v === 'grid' ? 'list' : 'grid')}</button><button class="ibtn sm" data-a="refresh" aria-label="Refresh">${icon('refresh')}</button></div></div>
-    ${S.items.length ? `<div class="files ${v}" role="listbox" aria-multiselectable="true">${S.items.map((it, i) => `<div class="item ${it.hidden ? 'hiddenf' : ''} ${S.clip?.mode === 'cut' && S.clip.paths.includes(it.path) ? 'cut' : ''}" role="option" tabindex="0" data-i="${i}" style="--i:${Math.min(i, 24)}" title="${esc(it.name)}"><span class="tick">${icon('check')}</span><div class="thumb">${thumbHtml(it)}</div><div><div class="nm">${esc(it.name)}</div>${!dir ? `<div class="sub">${esc(parentOf(it.path) || '')}</div>` : ''}</div><div class="meta">${it.isDir ? '' : fmtSize(it.size) + '<br>'}${fmtDate(it.mtime)}</div></div>`).join('')}</div>`
+    ${S.items.length ? `<div class="files ${v}" role="listbox" aria-multiselectable="true">${S.items.slice(0, CHUNK).map((it, i) => itemHtml(it, i, !dir)).join('')}</div>${S.items.length > CHUNK ? '<div class="more-sentinel" aria-hidden="true"></div>' : ''}`
       : `<div class="empty">${icon(dir ? 'folder' : 'search')}<p>${dir ? 'This folder is empty.' : 'Nothing found.'}</p>${dir ? '<button class="btn quiet" data-a="new">Create something here</button>' : ''}</div>`}`;
-  if (S.P.lazyThumbs) {
-    const io = new IntersectionObserver((ents) => { for (const en of ents) { if (!en.isIntersecting) continue; const img = en.target; io.unobserve(img);
-      S.P.thumb(img.dataset.th).then((u) => { if (u) { img.src = u; img.style.opacity = 1; } else img.onerror(); }).catch(() => img.onerror && img.onerror()); } }, { root: view, rootMargin: '300px' });
-    $$('img[data-th]', view).forEach((img) => io.observe(img));
+  thumbIO?.disconnect(); thumbIO = null; bindThumbs(view);
+  // progressive list: render 120 at a time as you scroll (a 10,000-file folder opens instantly)
+  const sentinel = $('.more-sentinel', view);
+  if (sentinel) {
+    let shown = CHUNK; const lst = $('.files', view); const items = S.items;
+    const idle = window.requestIdleCallback || ((f) => setTimeout(f, 16));
+    let pending = false;
+    const more = new IntersectionObserver((ents) => {
+      if (!ents.some((e) => e.isIntersecting) || S.items !== items || pending) return;
+      pending = true; idle(() => { pending = false; if (S.items !== items) return; appendNext(); }, { timeout: 120 });
+    }, { root: view, rootMargin: '1600px' });
+    const appendNext = () => {
+      const next = items.slice(shown, shown + CHUNK); const from = shown; shown += next.length;
+      lst.insertAdjacentHTML('beforeend', next.map((it, k) => itemHtml(it, from + k, !l.dir)).join(''));
+      bindThumbs(lst, from); paintSel();
+      if (shown >= items.length) { more.disconnect(); sentinel.remove(); return; }
+      // still in view? keep filling during idle time
+      const r = sentinel.getBoundingClientRect(); if (r.top < innerHeight + 1600) { pending = true; idle(() => { pending = false; if (S.items === items) appendNext(); }, { timeout: 120 }); }
+    };
+    more.observe(sentinel);
   }
-  $$('.thumb img', view).forEach((img) => { img.onerror = () => { const it = S.items[+img.closest('.item').dataset.i]; img.replaceWith(h(fileIcon(it))); }; });
   $$('[data-p]', view).forEach((b) => { b.onclick = () => openDir(b.dataset.p); });
   $$('[data-a]', view).forEach((b) => { b.onclick = (e) => browserAction(b.dataset.a, e); });
   const files = $('.files', view);
