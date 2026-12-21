@@ -47,6 +47,9 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -239,6 +242,8 @@ public class XfilerNativePlugin extends Plugin {
         final String skipPrefix = call.getString("skipPrefix", "\u0000");
         final String downloadDir = call.getString("downloadDir", "\u0000");
         final JSObject extMapJs = call.getObject("extMap", new JSObject());
+        final JSArray rulesJs = call.getArray("rules", new JSArray());
+        final int keep = call.getInt("keep", 300);
         pool.execute(() -> {
             try {
                 Map<String, String> extMap = new HashMap<>();
@@ -253,6 +258,20 @@ public class XfilerNativePlugin extends Plugin {
                 Map<Long, ArrayList<String>> bySize = new HashMap<>();
                 JSArray cTemp = new JSArray(), cLogs = new JSArray(), cEmpty = new JSArray(), cOld = new JSArray(), cThumbs = new JSArray();
                 long files = 0, dirs = 0, bytes = 0; int hitCount = 0;
+                // classification rules (same table as src/core/classify.js)
+                int nr = rulesJs.length();
+                String[] rId = new String[nr]; Pattern[] rRe = new Pattern[nr]; Set<String>[] rExt = new Set[nr]; Set<String>[] rCat = new Set[nr];
+                long[] rMin = new long[nr], rOlder = new long[nr], rNewer = new long[nr], rCount = new long[nr], rBytes = new long[nr];
+                ArrayList<PriorityQueue<Object[]>> rItems = new ArrayList<>();
+                for (int i = 0; i < nr; i++) {
+                    JSONObject r = rulesJs.getJSONObject(i);
+                    rId[i] = r.getString("id");
+                    String pat = r.optString("path", ""); rRe[i] = pat.isEmpty() ? null : Pattern.compile(pat);
+                    rExt[i] = new HashSet<>(); JSONArray ea = r.optJSONArray("ext"); if (ea != null) for (int k = 0; k < ea.length(); k++) rExt[i].add(ea.getString(k));
+                    rCat[i] = new HashSet<>(); JSONArray ca = r.optJSONArray("cats"); if (ca != null) for (int k = 0; k < ca.length(); k++) rCat[i].add(ca.getString(k));
+                    rMin[i] = r.optLong("minSize", 0); rOlder[i] = r.optLong("olderDays", 0) * 86400000L; rNewer[i] = r.optLong("newerDays", 0) * 86400000L;
+                    rItems.add(new PriorityQueue<>((a, b) -> Long.compare((Long) a[0], (Long) b[0])));
+                }
                 long now = System.currentTimeMillis();
                 String rootAbs = new File(root).getAbsolutePath();
 
@@ -273,7 +292,7 @@ public class XfilerNativePlugin extends Plugin {
                         if (ap.startsWith(skipPrefix)) continue;
                         boolean isHidden = name.startsWith(".");
                         if (f.isDirectory()) {
-                            if (skipDir(f)) continue;
+                            if (skipDir(f) || name.equals(".xfq")) continue;
                             if (isLink(ap)) continue;
                             dirs++;
                             if (mode.equals("cleaner") && name.equalsIgnoreCase(".thumbnails")) { cThumbs.put(entry(f, dirSize(f))); continue; }
@@ -302,6 +321,21 @@ public class XfilerNativePlugin extends Plugin {
                             case "category": if (c.equals(cat)) { hits.put(entry(f, sz)); if (++hitCount >= limit) break outer; } break;
                             case "sizes": if (sz >= 1024) { ArrayList<String> l = bySize.get(sz); if (l == null) bySize.put(sz, l = new ArrayList<>()); l.add(ap); } break;
                             case "list": hits.put(entry(f, sz)); if (++hitCount >= limit) break outer; break;
+                            case "classify": {
+                                String lp = ap.toLowerCase(); String ex = extOf(name); long mt = f.lastModified();
+                                for (int i = 0; i < nr; i++) {
+                                    if (rRe[i] != null && !rRe[i].matcher(lp).find()) continue;
+                                    if (!rExt[i].isEmpty() && !rExt[i].contains(ex)) continue;
+                                    if (!rCat[i].isEmpty() && !rCat[i].contains(c)) continue;
+                                    if (sz < rMin[i]) continue;
+                                    if (rOlder[i] > 0 && now - mt < rOlder[i]) continue;
+                                    if (rNewer[i] > 0 && now - mt > rNewer[i]) continue;
+                                    rCount[i]++; rBytes[i] += sz;
+                                    PriorityQueue<Object[]> q = rItems.get(i); q.add(new Object[]{mt, ap, sz});
+                                    if (q.size() > keep) q.poll();
+                                }
+                                break;
+                            }
                             case "cleaner": {
                                 String ln = name.toLowerCase();
                                 if (ln.matches(".*\\.(log|tmp|temp|bak|old|part|crdownload)$")) cLogs.put(entry(f, sz));
@@ -342,6 +376,18 @@ public class XfilerNativePlugin extends Plugin {
                 if (mode.equals("cleaner")) {
                     JSObject cl = new JSObject(); cl.put("temp", cTemp); cl.put("logs", cLogs); cl.put("empty", cEmpty); cl.put("oldDownloads", cOld); cl.put("thumbs", cThumbs);
                     r.put("cleaner", cl);
+                }
+                if (mode.equals("classify")) {
+                    JSObject cols = new JSObject();
+                    for (int i = 0; i < nr; i++) {
+                        ArrayList<Object[]> l = new ArrayList<>(rItems.get(i));
+                        Collections.sort(l, (a, b) -> Long.compare((Long) b[0], (Long) a[0]));
+                        JSArray items = new JSArray();
+                        for (Object[] x : l) items.put(entry(new File((String) x[1]), (Long) x[2], false));
+                        JSObject v = new JSObject(); v.put("count", rCount[i]); v.put("bytes", rBytes[i]); v.put("items", items);
+                        cols.put(rId[i], v);
+                    }
+                    r.put("collections", cols);
                 }
                 r.put("items", hits);
                 call.resolve(r);

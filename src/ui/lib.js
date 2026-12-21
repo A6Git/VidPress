@@ -21,7 +21,7 @@ export function modal({ title, body = '', actions = [], wide = false, onOpen }) 
     const b = $('.body', w); if (typeof body === 'string') b.innerHTML = body; else b.append(body);
     const close = (v) => { w.remove(); document.removeEventListener('keydown', key, true); prev && prev.focus && prev.focus(); resolve(v); };
     for (const a of actions) {
-      const btn = h(`<button class="btn ${a.cls || 'quiet'}">${esc(a.label)}</button>`);
+      const btn = h(`<button class="btn ${a.cls ?? 'quiet'}">${esc(a.label)}</button>`);
       btn.onclick = async () => { if (a.validate) { const ok = await a.validate(w); if (!ok) return; } close(a.value !== undefined ? (typeof a.value === 'function' ? a.value(w) : a.value) : a.label); };
       $('footer', w).append(btn);
     }

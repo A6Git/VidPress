@@ -11,7 +11,7 @@ const cp = (a, b) => { fs.mkdirSync(path.dirname(b), { recursive: true }); fs.co
 
 async function ui(out) {
   rm(out); fs.mkdirSync(out, { recursive: true });
-  await esbuild.build({ entryPoints: [path.join(root, 'src/ui/app.js')], bundle: true, format: 'iife', outfile: path.join(out, 'app.bundle.js'), target: ['chrome110'], minify: prod, sourcemap: !prod, loader: { '.md': 'text' }, legalComments: 'eof', banner: { js: '/* Xfiler © AntonInnovaticA Labs, Tirunelveli, Tamil Nadu, India */' } });
+  await esbuild.build({ entryPoints: [path.join(root, 'src/ui/app.js')], bundle: true, format: 'iife', outfile: path.join(out, 'app.bundle.js'), target: ['chrome110'], minify: prod, sourcemap: !prod, loader: { '.md': 'text' }, legalComments: 'eof', define: { XF_VERSION: JSON.stringify(pkg.version) }, banner: { js: '/* Xfiler © AntonInnovaticA Labs, Tirunelveli, Tamil Nadu, India */' } });
   cp(path.join(root, 'src/ui/index.html'), path.join(out, 'index.html'));
   cp(path.join(root, 'src/ui/styles.css'), path.join(out, 'styles.css'));
   cp(path.join(root, 'build/icon.png'), path.join(out, 'icon.png'));

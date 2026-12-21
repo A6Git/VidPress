@@ -18,3 +18,17 @@ const dups = await c.duplicates(H); console.log('dup groups', dups.length);
 await c.remove([H + '/Documents/notes.md']); const t = await c.trashList(); await c.trashRestore([t[0].id]);
 assert(await c.readText(H + '/Documents/notes.md'));
 console.log('ALL WEBCORE TESTS PASS');
+// v2 on the Android/web engine
+await c.vaultSetup('main1'); await c.vaultAddSecond('decoy1'); await c.vaultLock();
+await c.vaultUnlock('decoy1'); await c.vaultHide([H + '/Documents/notes.md']); assert.equal((await c.vaultList()).length, 1);
+await c.vaultLock(); await c.vaultUnlock('main1'); assert.equal((await c.vaultList()).length, 0);
+const kf = await c.makeKeyfile(H + '/Download');
+const enc = await c.encrypt([H + '/Documents/Invoices'], 'pw', { keyfile: kf, deleteOriginal: true });
+await assert.rejects(c.decrypt(enc, 'pw'), /key file/); await c.decrypt([H + '/Documents/Invoices'], 'pw', { keyfile: kf, deleteEncrypted: true });
+assert(await c.readText(H + '/Documents/Invoices/INV-0042.csv'));
+await c.quickHide([H + '/Music']); assert(!(await c.list(H)).items.some((i) => i.name === 'Music' || i.name === '.xfq'));
+await c.quickUnhide((await c.quickList()).map((x) => x.id)); assert((await c.list(H)).items.some((i) => i.name === 'Music'));
+const cl = await c.classify(); assert(cl.collections.camera.count >= 8 && cl.collections.pdf.count >= 1, 'classify');
+assert.equal((await c.identify(H + '/Music/Veena loop.wav')).ext, 'wav');
+console.log('WEBCORE V2 PASS', Object.entries(cl.collections).filter(([, v]) => v.count).map(([k, v]) => k + ':' + v.count).join(' '));
+process.exit(0);

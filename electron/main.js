@@ -50,6 +50,7 @@ app.whenReady().then(() => {
       case 'openExternal': return shell.openPath(args[0]);
       case 'showInFolder': return shell.showItemInFolder(args[0]);
       case 'pickFolder': { const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] }); return r.canceled ? null : r.filePaths[0]; }
+      case 'pickFile': { const r = await dialog.showOpenDialog(win, { properties: ['openFile'], title: 'Choose key file' }); return r.canceled ? null : r.filePaths[0]; }
       case 'copyText': clipboard.writeText(String(args[0])); return true;
       case 'vaultLock': vaultCache.clear(); return backend.vaultLock();
       case 'appVersion': return app.getVersion();

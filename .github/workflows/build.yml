@@ -66,13 +66,13 @@ jobs:
         run: ./gradlew --no-daemon assembleRelease bundleRelease
       - name: Collect, verify signatures, checksum
         run: |
-          mkdir -p out
+          mkdir -p out; XV=$(node -p "require('./package.json').version")
           find android/app/build/outputs -name '*.apk' -o -name '*.aab' | sed 's/^/built: /'
-          cp "$(find android/app/build/outputs/apk -path '*debug*' -name '*.apk' | head -1)" out/Xfiler-1.0.0-debug.apk
+          cp "$(find android/app/build/outputs/apk -path '*debug*' -name '*.apk' | head -1)" out/Xfiler-${XV}-debug.apk
           REL=$(find android/app/build/outputs/apk -path '*release*' -name '*.apk' ! -name '*unsigned*' | head -1)
           if [ -n "$REL" ]; then
-            cp "$REL" out/Xfiler-1.0.0.apk
-            cp "$(find android/app/build/outputs/bundle -name '*.aab' | head -1)" out/Xfiler-1.0.0.aab
+            cp "$REL" out/Xfiler-${XV}.apk
+            cp "$(find android/app/build/outputs/bundle -name '*.aab' | head -1)" out/Xfiler-${XV}.aab
           fi
           BT=$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           for f in out/*.apk; do "$BT/apksigner" verify --print-certs "$f" | head -3; done

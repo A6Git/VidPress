@@ -4,6 +4,7 @@ import { $, $$, h, esc, toast, errToast, modal, confirmBox, promptBox, passwordB
 import { fmtSize, fmtDate, catOf, COMPANY, COMPANY_PLACE } from '../core/util.js';
 import { openViewer } from './viewer.js';
 import manual from '../../docs/USER_MANUAL.md';
+import { COLLECTIONS } from '../core/classify.js';
 
 let A; // app api
 const P = () => A.S.P;
@@ -11,7 +12,7 @@ const call = (...a) => A.call(...a);
 
 export function render(loc, view, api) {
   A = api;
-  const f = { analyzer, duplicates, cleaner, vault, recycle, network, logger, settings, editor, archive, help, about }[loc.page];
+  const f = { collections, analyzer, duplicates, cleaner, vault, recycle, network, logger, settings, editor, archive, help, about }[loc.page];
   if (!f) { view.innerHTML = '<div class="empty">Unknown page</div>'; return; }
   return f(loc, view);
 }
@@ -39,6 +40,21 @@ async function analyzer(loc, view) {
   $$('[data-dir]', view).forEach((a) => { a.onclick = (e) => { e.preventDefault(); A.openDir(a.dataset.dir); }; });
   $$('[data-del]', view).forEach((b) => { b.onclick = async () => { const f = an.largest[+b.dataset.del]; if (await A.deletePaths([f.path])) b.closest('.r').remove(); }; });
   $('#dups', view).onclick = () => A.go({ page: 'duplicates', root });
+}
+
+/* ---------- smart collections ---------- */
+async function collections(loc, view) {
+  view.innerHTML = `<div class="page">${pageHead('Smart collections', 'Xfiler sorts every file by what it is and where it came from — camera, screenshots, WhatsApp, documents, installers, large or forgotten files, and files whose type is unknown.')}<div class="empty" style="padding:30px">Classifying…</div></div>`;
+  if (!A.S.classified || loc.refresh) A.S.classified = await runJob(P(), 'Classifying files', (id) => call('classify', A.S.info.home, id));
+  const r = A.S.classified; if (!r || A.S.tabs[A.S.active].loc !== loc) return;
+  const cards = COLLECTIONS.map((c) => ({ ...c, ...r.collections[c.id] })).filter((c) => c.count);
+  view.innerHTML = `<div class="page">${pageHead('Smart collections', `${r.files.toLocaleString()} files sorted into ${cards.length} collections. A file can be in more than one.`)}
+    <p><button class="btn quiet" id="re">${icon('refresh')}Scan again</button></p>
+    <div class="colls">${cards.map((c) => `<button class="coll" data-c="${c.id}" style="--cc:${c.color}"><span class="glyph">${icon(c.icon)}</span><span class="n">${c.count.toLocaleString()}</span><span class="name">${esc(c.label)}</span><span class="b">${fmtSize(c.bytes)}</span>
+      <span class="peek">${(c.items || []).filter((x) => x.cat === 'images').slice(0, 3).map((x) => `<img alt="" loading="lazy" data-peek="${esc(x.path)}">`).join('')}</span></button>`).join('')}</div></div>`;
+  $('#re', view).onclick = () => { A.S.classified = null; collections({ ...loc }, view); };
+  $$('[data-c]', view).forEach((b) => { b.onclick = () => A.go({ collection: b.dataset.c }); });
+  for (const img of $$('[data-peek]', view)) { const pth = img.dataset.peek; (P().lazyThumbs ? P().thumb(pth) : Promise.resolve(P().fileUrl(pth))).then((u) => { if (u) img.src = u; else img.remove(); }).catch(() => img.remove()); }
 }
 
 /* ---------- duplicates ---------- */
@@ -85,10 +101,26 @@ async function cleaner(loc, view) {
 }
 
 /* ---------- vault ---------- */
+const vaultTabs = (on) => `<div class="seg" role="tablist"><button role="tab" data-vt="vault" class="${on === 'vault' ? 'on' : ''}">Encrypted vault</button><button role="tab" data-vt="quick" class="${on === 'quick' ? 'on' : ''}">Quick hidden</button></div>`;
+const bindTabs = (view) => $$('[data-vt]', view).forEach((b) => { b.onclick = () => A.go({ page: 'vault', tab: b.dataset.vt }, { replace: true }); });
+async function quickHidden(loc, view) {
+  const list = (await call('quickList')).sort((a, b) => b.at - a.at); const sel = new Set();
+  const draw = () => {
+    view.innerHTML = `<div class="page">${pageHead('Vault', 'Quick-hidden items were moved into a hidden holding folder in an instant. They are out of sight for galleries and other apps, but not encrypted.')}${vaultTabs('quick')}
+      <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="un" ${sel.size ? '' : 'disabled'}>${icon('refresh')}Unhide</button><button class="btn quiet" id="enc" ${sel.size ? '' : 'disabled'}>${icon('vault')}Move into encrypted vault</button></p>
+      <div class="card">${list.length ? `<div class="rows">${list.map((it, k) => `<label class="r"><input type="checkbox" data-k="${k}" ${sel.has(it.id) ? 'checked' : ''}>${catDot(it.cat)}<div class="t"><div>${esc(it.name)}</div><small>From ${esc(A.parentOf(it.from))} · hidden ${fmtDate(it.at)}</small></div><span class="v">${it.isDir ? 'Folder' : fmtSize(it.size)}</span></label>`).join('')}</div>` : `<div class="empty">${icon('eyeoff')}<p>Nothing quick-hidden. Select files anywhere → Hide → Quick hide.</p></div>`}</div></div>`;
+    bindTabs(view);
+    $$('[data-k]', view).forEach((c) => { c.onchange = () => { const id = list[+c.dataset.k].id; c.checked ? sel.add(id) : sel.delete(id); draw(); }; });
+    $('#un', view).onclick = async () => { const r = await runJob(P(), 'Unhiding', () => call('quickUnhide', [...sel])); if (r) { toast(`Back in place: ${r.length} item${r.length === 1 ? '' : 's'}`); A.refreshCounts(); quickHidden(loc, view); } };
+    $('#enc', view).onclick = async () => { const ids = [...sel]; const back = await runJob(P(), 'Preparing', () => call('quickUnhide', ids)); if (back) await A.hidePaths(back, 'vault'); quickHidden(loc, view); };
+  };
+  draw();
+}
 async function vault(loc, view) {
   const st = await call('vaultStatus');
+  if (loc.tab === 'quick' && (st.unlocked || !st.exists)) return quickHidden(loc, view);
   if (!st.unlocked) {
-    view.innerHTML = `<div class="page"><div class="vault-gate"><div class="seal">${icon('vault')}</div>
+    view.innerHTML = `<div class="page">${st.exists ? '' : vaultTabs('vault')}<div class="vault-gate"><div class="seal">${icon('vault')}</div>
       <h2>${st.exists ? 'Unlock the vault' : 'Create your vault'}</h2>
       <p class="lead" style="margin:6px auto 18px">${st.exists ? 'Hidden files are encrypted and stored out of sight. Enter your vault password to see them.' : 'Files you hide are encrypted (AES-256-GCM, Argon2id) and moved into Xfiler’s private store. They vanish from every folder, gallery and search — including in other apps.'}</p>
       <input class="pin" type="password" id="p1" placeholder="${st.exists ? 'Vault password' : 'New vault password'}" autocomplete="${st.exists ? 'current-password' : 'new-password'}">
@@ -110,12 +142,18 @@ async function vault(loc, view) {
   const list = await call('vaultList');
   const sel = new Set();
   const draw = () => {
-    view.innerHTML = `<div class="page">${pageHead('Vault', `${list.length} hidden item${list.length === 1 ? '' : 's'}. They exist only as encrypted blobs in Xfiler’s private store. Previews are decrypted in memory.`)}
-      <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="add">${icon('plus')}Hide files</button><button class="btn quiet" id="restore" ${sel.size ? '' : 'disabled'}>${icon('unlock')}Restore</button><button class="btn quiet" id="del" ${sel.size ? '' : 'disabled'}>${icon('trash')}Delete forever</button><span style="flex:1"></span><button class="btn quiet" id="pw">${icon('key')}Change password</button><button class="btn ghost" id="lock">${icon('lock')}Lock now</button></p>
+    view.innerHTML = `<div class="page">${vaultTabs('vault')}${pageHead('Vault', `${list.length} hidden item${list.length === 1 ? '' : 's'}. They exist only as encrypted blobs in Xfiler’s private store. Previews are decrypted in memory.`)}
+      <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="add">${icon('plus')}Hide files</button><button class="btn quiet" id="restore" ${sel.size ? '' : 'disabled'}>${icon('unlock')}Restore</button><button class="btn quiet" id="del" ${sel.size ? '' : 'disabled'}>${icon('trash')}Delete forever</button><span style="flex:1"></span><button class="btn quiet" id="pw">${icon('key')}Change password</button><button class="btn quiet" id="second">${icon('plus')}Add another vault</button><button class="btn ghost" id="lock">${icon('lock')}Lock now</button></p>
       ${list.length ? `<div class="vgrid">${list.map((it, k) => `<div class="vcell ${sel.has(it.id) ? 'sel' : ''}" data-k="${k}" tabindex="0"><div class="ph">${it.cat === 'images' ? `<span data-thumb="${k}">${icon('images')}</span>` : catDot(it.cat)}</div><div class="cap" title="${esc(it.name)}">${esc(it.name)}<br><small style="color:var(--muted)">${fmtSize(it.size)}</small></div></div>`).join('')}</div>`
         : `<div class="empty">${icon('eyeoff')}<p>Nothing hidden yet. Select files anywhere and choose “Hide”, or use “Hide files”.</p></div>`}</div>`;
     $('#add', view).onclick = () => { toast('Open any folder, select files, then choose Hide'); A.openDir(A.S.info.home); };
     $('#lock', view).onclick = async () => { await call('vaultLock'); vault(loc, view); };
+    bindTabs(view);
+    $('#second', view).onclick = async () => {
+      const n = await passwordBox({ title: 'Add another vault', text: 'A different password opens a completely separate vault. Use it as a decoy: if you are ever forced to unlock, give this password. On disk, vaults look identical — nobody can tell how many exist or which one is real.', confirm: true });
+      if (!n) return;
+      const ok = await runJob(P(), 'Creating vault', () => call('vaultAddSecond', n.password).then(() => true)); if (ok) toast('Second vault created. Open it by unlocking with its password.');
+    };
     $('#pw', view).onclick = async () => {
       const o = await passwordBox({ title: 'Current vault password' }); if (!o) return;
       const n = await passwordBox({ title: 'New vault password', confirm: true }); if (!n) return;
@@ -214,7 +252,7 @@ async function settings(loc, view) {
   const sel = (k, t, opts) => `<div class="r"><div class="t"><div>${t}</div></div><select data-s="${k}" class="btn quiet" style="height:34px">${opts.map(([v, l]) => `<option value="${v}" ${String(s[k]) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`;
   view.innerHTML = `<div class="page">${pageHead('Settings')}
     <div class="card"><h3>Display</h3><div class="rows">
-      ${sel('theme', 'Theme', [['ocean', 'Ocean (light)'], ['midnight', 'Midnight (dark)'], ['crystal', 'Crystal (glass)']])}
+      ${sel('theme', 'Theme', [['crystal', 'Crystal (glass, light)'], ['crystal-night', 'Crystal Night (glass, dark)'], ['ocean', 'Ocean (solid, light)'], ['midnight', 'Midnight (solid, dark)']])}
       ${sw('crystalViewer', 'Crystal image viewer', 'Blurred, glass-style backdrop behind photos')}
       ${sw('showHidden', 'Show hidden files', 'Files and folders that start with “.”')}
       ${P().kind === 'desktop' ? sw('systemHidden', 'Show system files', 'pagefile, $Recycle.Bin and similar') : ''}
@@ -312,7 +350,7 @@ function help(loc, view) {
   view.innerHTML = `<div class="page manual" style="line-height:1.6;max-width:760px"><style>.manual h2{font-size:26px}.manual h3{margin-top:28px}.manual code{background:var(--surface-2);padding:1px 5px;border-radius:4px}.manual .mdt{border-collapse:collapse;width:100%;margin:10px 0}.manual .mdt td,.manual .mdt th{border:1px solid var(--line);padding:6px 10px;text-align:left;font-size:14px}.manual p,.manual li{color:var(--text)}</style>${md(manual)}</div>`;
 }
 async function about(loc, view) {
-  const v = P().kind === 'desktop' ? await call('appVersion').catch(() => '1.0.0') : '1.0.0';
+  const v = P().kind === 'desktop' ? await call('appVersion').catch(() => XF_VERSION) : XF_VERSION;
   view.innerHTML = `<div class="page"><div class="vault-gate" style="max-width:520px"><img src="icon.png" alt="" style="width:96px;height:96px;border-radius:24px"><h2 style="font-size:34px;margin-top:14px">Xfiler</h2><p class="lead" style="margin:4px auto">Version ${esc(v)} · ${esc(P().kind)}</p>
     <div class="card" style="text-align:left;margin-top:20px"><dl class="kv"><dt>Made by</dt><dd>${COMPANY}</dd><dt>Studio</dt><dd>${COMPANY_PLACE}</dd><dt>Encryption</dt><dd>AES-256-GCM in 1 MiB authenticated chunks, Argon2id key derivation, per-file random keys</dd><dt>Open source parts</dt><dd>Electron, Capacitor, fflate (MIT), hash-wasm (MIT), Anek Latin font by Ek Type (OFL)</dd></dl></div>
     <p class="lead">© ${new Date().getFullYear()} ${COMPANY}. All rights reserved.</p></div></div>`;

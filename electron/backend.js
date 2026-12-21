@@ -12,6 +12,7 @@ import { execFile } from 'node:child_process';
 import * as X from '../src/core/xcrypt.js';
 import { createZip, extractZip, listZip, gzipStream, gunzipStream } from '../src/core/archive.js';
 import { catOf, uniqueName, extOf, CATS, fmtSize } from '../src/core/util.js';
+import { classifier, sniff } from '../src/core/classify.js';
 
 const IS_WIN = process.platform === 'win32';
 
@@ -41,7 +42,8 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
   fs.mkdirSync(trashDir, { recursive: true });
   if (IS_WIN) execFile('attrib', ['+h', '+s', storeDir], () => {});
   const internal = [path.resolve(userData)];
-  const isInternal = (p) => internal.some((r) => path.resolve(p).toLowerCase().startsWith(r.toLowerCase()));
+  const QH = '.xfq'; // quick-hide holding folder name
+  const isInternal = (p) => internal.some((r) => path.resolve(p).toLowerCase().startsWith(r.toLowerCase())) || path.resolve(p).split(path.sep).includes(QH);
 
   const jobs = new Map(); // jobId -> AbortController
   const progress = (jobId, data) => jobId && emit('progress', { jobId, ...data });
@@ -52,7 +54,7 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
   /* ---------------- settings ---------------- */
   const DEFAULTS = {
     showHidden: false, systemHidden: false, recycleBin: true, thumbnails: true, showFolderIcons: true,
-    viewMode: 'grid', sortBy: 'name', sortDir: 'asc', theme: 'ocean', crystalViewer: true,
+    viewMode: 'grid', sortBy: 'name', sortDir: 'asc', theme: 'crystal', crystalViewer: true,
     homeDir: os.homedir(), downloadPath: path.join(os.homedir(), 'Downloads'),
     appLock: false, vaultAutoLockMin: 5, loggerNotify: true, cleanHistoryOnExit: false,
     zipLevel: 6, secureDelete: true, language: 'auto', confirmDelete: true,
@@ -77,7 +79,7 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
     for (const d of ents) {
       checkAbort(signal);
       const p = path.join(root, d.name);
-      if (isInternal(p)) continue;
+      if (isInternal(p) || d.name === QH) continue;
       if (d.isSymbolicLink()) continue;
       if (d.isDirectory()) { yield { p, d, dir: true }; if (depth < 64) yield* walk(p, signal, depth + 1); }
       else if (d.isFile()) yield { p, d, dir: false };
@@ -138,8 +140,20 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
   }
 
   /* ---------------- vault ---------------- */
-  const vaultFile = path.join(storeDir, 'vault.json');
-  const vaultIndexFile = path.join(storeDir, 'index.xflr');
+  // Vault slots: each password opens its own slot (main vault, optional decoy vault).
+  // Slots look identical on disk, so nobody can tell how many vaults exist or which is the decoy.
+  const slotsRoot = path.join(storeDir, 'slots');
+  fs.mkdirSync(slotsRoot, { recursive: true });
+  (function migrateV1() { // v1 kept one vault directly in store/
+    const old = path.join(storeDir, 'vault.json');
+    if (!fs.existsSync(old)) return;
+    const dst = path.join(slotsRoot, crypto.randomBytes(8).toString('hex')); fs.mkdirSync(dst);
+    for (const n of fs.readdirSync(storeDir)) if (n === 'vault.json' || n === 'index.xflr' || /^[0-9a-f]{2}$/.test(n)) fs.renameSync(path.join(storeDir, n), path.join(dst, n));
+  })();
+  const listSlots = () => fs.readdirSync(slotsRoot).map((n) => path.join(slotsRoot, n)).filter((d) => fs.existsSync(path.join(d, 'vault.json')));
+  let slotDir = null;
+  const vaultFileOf = (d) => path.join(d, 'vault.json');
+  const blobOf = (id) => path.join(slotDir, id.slice(0, 2), id);
   let vaultKey = null, vaultIndex = null, lockTimer = null;
   const vkdf = kdf || X.DEFAULT_KDF;
   const touchVault = () => {
@@ -149,10 +163,33 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
   };
   async function saveVaultIndex() {
     const blob = await X.encryptBytes(new TextEncoder().encode(JSON.stringify(vaultIndex)), { key: vaultKey, meta: { t: 'index' } });
-    const tmp = vaultIndexFile + '.tmp';
-    await fsp.writeFile(tmp, blob); await fsp.rename(tmp, vaultIndexFile);
+    const idx = path.join(slotDir, 'index.xflr'); const tmp = idx + '.tmp';
+    await fsp.writeFile(tmp, blob); await fsp.rename(tmp, idx);
   }
   const needVault = () => { if (!vaultKey) throw new Error('Vault is locked'); touchVault(); };
+
+  /* ---------------- encryption options ---------------- */
+  const kdfFor = (strength) => (strength && X.KDF_PRESETS[strength]) || vkdf;
+  async function keyfileDigest(p) {
+    if (!p) return null;
+    const st = await fsp.stat(p); if (st.size === 0) throw new Error('Key file is empty');
+    return new Promise((res, rej) => { const h = crypto.createHash('sha256'); fs.createReadStream(p).on('data', (c) => h.update(c)).on('end', () => res(new Uint8Array(h.digest()))).on('error', rej); });
+  }
+  async function expandFiles(paths, signal) { // folders → every file inside (keeps structure)
+    const out = [];
+    for (const p of paths) { const st = await fsp.stat(p); if (st.isDirectory()) { for await (const e of walk(p, signal)) if (!e.dir) out.push(e.p); } else out.push(p); }
+    return out;
+  }
+
+  /* ---------------- quick hide (instant, not encrypted) ---------------- */
+  const qhFile = path.join(userData, 'quickhide.json');
+  const readQH = async () => { try { return JSON.parse(await fsp.readFile(qhFile, 'utf8')); } catch { return []; } };
+  const writeQH = (l) => fsp.writeFile(qhFile, JSON.stringify(l));
+  function qhHolder(p) { // same drive as the file → hiding is an instant rename
+    const home = os.homedir();
+    const base = path.resolve(p).toLowerCase().startsWith(home.toLowerCase() + path.sep) ? home : path.parse(path.resolve(p)).root;
+    return path.join(base, QH);
+  }
 
   /* ---------------- logger (new files) ---------------- */
   const logged = [];
@@ -398,18 +435,19 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
     async cleanerRun(paths) { let freed = 0; for (const p of paths) { try { freed += (await sizeOf(p)).bytes; await fsp.rm(p, { recursive: true, force: true }); } catch {} } return { freed }; },
 
     /* ---- encryption ---- */
-    async encrypt(paths, password, { deleteOriginal = false } = {}, jobId) {
+    async encrypt(paths, password, { deleteOriginal = false, strength, keyfile } = {}, jobId) {
       const signal = newJob(jobId); const out = [];
+      const kf = await keyfileDigest(keyfile); const kdf = kdfFor(strength);
       try {
-        for (const p of paths) {
+        for (const p of await expandFiles(paths, signal)) {
+          if (p.endsWith('.xflr')) continue;
           const st = await fsp.stat(p);
-          if (st.isDirectory()) throw new Error('Folders: zip first (Archive → "Zip + encrypt")');
           const dir = path.dirname(p);
           const name = await uniqueName((n) => path.join(dir, n), path.basename(p) + '.xflr', exists);
           const dst = path.join(dir, name); const tmp = dst + '.part';
           const r = await fileReader(p); const w = await fileWriter(tmp);
           try {
-            await X.encryptStream({ read: async (n) => { checkAbort(signal); return r.read(n); }, write: w.write, password, kdf: vkdf, total: st.size, meta: { name: path.basename(p), size: st.size, mtime: st.mtimeMs }, onProgress: (d, t) => progress(jobId, { done: d, total: t, label: `Encrypting ${path.basename(p)}` }) });
+            await X.encryptStream({ read: async (n) => { checkAbort(signal); return r.read(n); }, write: w.write, password, kdf, keyfile: kf, total: st.size, meta: { name: path.basename(p), size: st.size, mtime: st.mtimeMs }, onProgress: (d, t) => progress(jobId, { done: d, total: t, label: `Encrypting ${path.basename(p)}` }) });
             await w.fh.sync();
           } catch (e) { await w.close(); await r.close(); await fsp.rm(tmp, { force: true }); throw e; }
           await w.close(); await r.close();
@@ -420,16 +458,17 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
         return out;
       } finally { endJob(jobId); }
     },
-    async decrypt(paths, password, { deleteEncrypted = false } = {}, jobId) {
+    async decrypt(paths, password, { deleteEncrypted = false, keyfile } = {}, jobId) {
       const signal = newJob(jobId); const out = [];
+      const kf = await keyfileDigest(keyfile);
       try {
-        for (const p of paths) {
+        for (const p of (await expandFiles(paths, signal)).filter((x) => x.endsWith('.xflr'))) {
           const dir = path.dirname(p);
           const tmp = path.join(dir, `.xflr-${crypto.randomBytes(6).toString('hex')}.part`);
           const r = await fileReader(p); const w = await fileWriter(tmp);
           let meta;
           try {
-            meta = await X.decryptStream({ read: async (n) => { checkAbort(signal); return r.read(n); }, write: w.write, password, onProgress: (d, t) => progress(jobId, { done: d, total: t, label: 'Decrypting' }) });
+            meta = await X.decryptStream({ read: async (n) => { checkAbort(signal); return r.read(n); }, write: w.write, password, keyfile: kf, onProgress: (d, t) => progress(jobId, { done: d, total: t, label: 'Decrypting' }) });
           } catch (e) { await w.close(); await r.close(); await fsp.rm(tmp, { force: true }); throw e; }
           await w.close(); await r.close();
           const safe = path.basename(meta.name || path.basename(p, '.xflr'));
@@ -443,7 +482,7 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
         return out;
       } finally { endJob(jobId); }
     },
-    async inspectEncrypted(p) { const r = await fileReader(p); try { const h = await X.readHeader(r.read); return { mode: h.mode === 1 ? 'password' : 'vault-key', kdf: h.kdf, chunkSize: h.chunkSize, cipher: 'AES-256-GCM', kdfName: 'Argon2id' }; } finally { await r.close(); } },
+    async inspectEncrypted(p) { const r = await fileReader(p); try { const h = await X.readHeader(r.read); return { mode: { 1: 'password', 2: 'vault-key', 3: 'password + key file' }[h.mode], kdf: h.kdf, chunkSize: h.chunkSize, cipher: 'AES-256-GCM', kdfName: 'Argon2id' }; } finally { await r.close(); } },
 
     /* ---- archives ---- */
     async zip(paths, destZip, { level, password } = {}, jobId) {
@@ -520,26 +559,46 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
     },
 
     /* ---- vault (hidden files) ---- */
-    async vaultStatus() { return { exists: fs.existsSync(vaultFile), unlocked: !!vaultKey, count: vaultIndex ? vaultIndex.length : null }; },
+    async vaultStatus() { return { exists: listSlots().length > 0, unlocked: !!vaultKey, count: vaultIndex ? vaultIndex.length : null }; },
     async vaultSetup(pw) {
-      if (fs.existsSync(vaultFile)) throw new Error('Vault already exists');
+      if (listSlots().length) throw new Error('Vault already exists');
       if (!pw || pw.length < 4) throw new Error('Use at least 4 characters (longer is stronger)');
+      return api._newSlot(pw, true);
+    },
+    async _newSlot(pw, open) {
       const { record, key } = await X.createVault(pw, vkdf);
-      await fsp.writeFile(vaultFile, JSON.stringify(record));
-      vaultKey = key; vaultIndex = []; await saveVaultIndex(); touchVault(); return true;
+      const d = path.join(slotsRoot, crypto.randomBytes(8).toString('hex')); await fsp.mkdir(d);
+      await fsp.writeFile(vaultFileOf(d), JSON.stringify(record));
+      const prev = { slotDir, vaultKey, vaultIndex };
+      slotDir = d; vaultKey = key; vaultIndex = []; await saveVaultIndex();
+      if (!open) ({ slotDir, vaultKey, vaultIndex } = prev); else touchVault();
+      return true;
+    },
+    /** Adds a second, independent vault opened by a different password (decoy). Needs the vault unlocked. */
+    async vaultAddSecond(pw) {
+      needVault();
+      if (!pw || pw.length < 4) throw new Error('Use at least 4 characters');
+      for (const d of listSlots()) { try { await X.unlockVault(JSON.parse(await fsp.readFile(vaultFileOf(d), 'utf8')), pw); throw new Error('That password already opens a vault'); } catch (e) { if (e.message.startsWith('That password')) throw e; } }
+      if (listSlots().length >= 4) throw new Error('Maximum number of vaults reached');
+      return api._newSlot(pw, false);
     },
     async vaultUnlock(pw) {
-      const record = JSON.parse(await fsp.readFile(vaultFile, 'utf8'));
-      vaultKey = await X.unlockVault(record, pw);
-      try { const { data } = await X.decryptBytes(await fsp.readFile(vaultIndexFile), { key: vaultKey }); vaultIndex = JSON.parse(new TextDecoder().decode(data)); }
-      catch (e) { if (e.code === 'ENOENT') vaultIndex = []; else { vaultKey = null; throw new Error('Vault index damaged: ' + e.message); } }
-      touchVault(); return true;
+      for (const d of listSlots()) {
+        let key;
+        try { key = await X.unlockVault(JSON.parse(await fsp.readFile(vaultFileOf(d), 'utf8')), pw); } catch { continue; }
+        slotDir = d; vaultKey = key;
+        try { const { data } = await X.decryptBytes(await fsp.readFile(path.join(d, 'index.xflr')), { key }); vaultIndex = JSON.parse(new TextDecoder().decode(data)); }
+        catch (e) { if (e.code === 'ENOENT') vaultIndex = []; else { vaultKey = null; throw new Error('Vault index damaged: ' + e.message); } }
+        touchVault(); return true;
+      }
+      throw new Error('Wrong vault password');
     },
-    async vaultLock() { vaultKey = null; vaultIndex = null; clearTimeout(lockTimer); return true; },
+    async vaultLock() { vaultKey = null; vaultIndex = null; slotDir = null; clearTimeout(lockTimer); return true; },
     async vaultChangePassword(oldPw, newPw) {
-      const record = JSON.parse(await fsp.readFile(vaultFile, 'utf8'));
-      const nr = await X.rewrapVault(record, oldPw, newPw);
-      await fsp.writeFile(vaultFile + '.tmp', JSON.stringify(nr)); await fsp.rename(vaultFile + '.tmp', vaultFile); return true;
+      needVault();
+      const f = vaultFileOf(slotDir);
+      const nr = await X.rewrapVault(JSON.parse(await fsp.readFile(f, 'utf8')), oldPw, newPw);
+      await fsp.writeFile(f + '.tmp', JSON.stringify(nr)); await fsp.rename(f + '.tmp', f); return true;
     },
     async vaultList() { needVault(); return vaultIndex.map(({ id, name, size, mtime, hiddenAt, from, cat }) => ({ id, name, size, mtime, hiddenAt, from, cat })); },
     async vaultHide(paths, jobId) {
@@ -552,7 +611,7 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
             await api.vaultHide(kids, jobId); await fsp.rm(p, { recursive: true, force: true }); continue;
           }
           const id = crypto.randomBytes(16).toString('hex');
-          const blob = path.join(storeDir, id.slice(0, 2), id); await fsp.mkdir(path.dirname(blob), { recursive: true });
+          const blob = blobOf(id); await fsp.mkdir(path.dirname(blob), { recursive: true });
           const r = await fileReader(p); const w = await fileWriter(blob);
           try { await X.encryptStream({ read: r.read, write: w.write, key: vaultKey, total: st.size, meta: { name: path.basename(p) }, onProgress: (d, t) => progress(jobId, { done: d, total: t, label: `Hiding ${path.basename(p)}` }) }); await w.fh.sync(); }
           catch (e) { await r.close(); await w.close(); await fsp.rm(blob, { force: true }); throw e; }
@@ -567,7 +626,7 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
     async vaultRead(id) { // decrypt to memory (for viewing without restoring)
       needVault(); const it = vaultIndex.find((x) => x.id === id); if (!it) throw new Error('Not found');
       if (it.size > 512 * 1024 * 1024) throw new Error('Too large to preview — restore it instead');
-      const r = await fileReader(path.join(storeDir, id.slice(0, 2), id)); const parts = [];
+      const r = await fileReader(blobOf(id)); const parts = [];
       try { await X.decryptStream({ read: r.read, write: async (b) => parts.push(Buffer.from(b)), key: vaultKey }); } finally { await r.close(); }
       return { name: it.name, data: Buffer.concat(parts) };
     },
@@ -578,7 +637,7 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
           const it = vaultIndex.find((x) => x.id === id); if (!it) continue;
           const dir = destDir || path.dirname(it.from); await fsp.mkdir(dir, { recursive: true });
           const name = await uniqueName((n) => path.join(dir, n), it.name, exists);
-          const dst = path.join(dir, name); const blob = path.join(storeDir, id.slice(0, 2), id);
+          const dst = path.join(dir, name); const blob = blobOf(id);
           const r = await fileReader(blob); const w = await fileWriter(dst + '.part');
           try { await X.decryptStream({ read: r.read, write: w.write, key: vaultKey, onProgress: (d, t) => progress(jobId, { done: d, total: t, label: `Restoring ${it.name}` }) }); }
           catch (e) { await r.close(); await w.close(); await fsp.rm(dst + '.part', { force: true }); throw e; }
@@ -590,7 +649,7 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
         return out;
       } finally { endJob(jobId); }
     },
-    async vaultDelete(ids) { needVault(); for (const id of ids) { await secureUnlink(path.join(storeDir, id.slice(0, 2), id)); vaultIndex = vaultIndex.filter((x) => x.id !== id); } await saveVaultIndex(); return true; },
+    async vaultDelete(ids) { needVault(); for (const id of ids) { await secureUnlink(blobOf(id)); vaultIndex = vaultIndex.filter((x) => x.id !== id); } await saveVaultIndex(); return true; },
 
     /* ---- logger ---- */
     loggerList: async () => logged,
@@ -645,6 +704,55 @@ export function createBackend({ userData, emit = () => {}, kdf } = {}) {
     },
     async shareStatus() { return share ? { running: true, pin: share.pin, root: share.root, port: share.port, allowUpload: share.allowUpload, urls: lanIps().map((i) => `http://${i.ip}:${share.port}`) } : { running: false, ips: lanIps() }; },
     async shareStop() { if (share) { share.server.close(); share.server.closeAllConnections?.(); share = null; } return { running: false }; },
+
+    async makeKeyfile(dir) {
+      const name = await uniqueName((n) => path.join(dir, n), 'xfiler.key', exists);
+      const p = path.join(dir, name); await fsp.writeFile(p, crypto.randomBytes(64), { flag: 'wx' }); return p;
+    },
+
+    /* ---- quick hide ---- */
+    async quickHide(paths) {
+      const list = await readQH();
+      for (const p of paths) {
+        if (isInternal(p)) continue;
+        const st = await fsp.stat(p);
+        let holder = qhHolder(p);
+        try { await fsp.mkdir(holder, { recursive: true }); if (IS_WIN) execFile('attrib', ['+h', '+s', holder], () => {}); }
+        catch { holder = path.join(userData, 'quick'); await fsp.mkdir(holder, { recursive: true }); }
+        const id = crypto.randomBytes(8).toString('hex');
+        await moveAny(p, path.join(holder, id));
+        list.push({ id, holder, from: p, name: path.basename(p), isDir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, cat: st.isDirectory() ? 'folder' : catOf(p), at: Date.now() });
+      }
+      await writeQH(list); return true;
+    },
+    quickList: () => readQH(),
+    async quickUnhide(ids) {
+      const list = await readQH(); const keep = []; const out = [];
+      for (const it of list) {
+        if (!ids.includes(it.id)) { keep.push(it); continue; }
+        const dir = path.dirname(it.from); await fsp.mkdir(dir, { recursive: true });
+        const name = await uniqueName((n) => path.join(dir, n), it.name, exists);
+        await moveAny(path.join(it.holder, it.id), path.join(dir, name)); out.push(path.join(dir, name));
+      }
+      await writeQH(keep); return out;
+    },
+
+    /* ---- smart classification ---- */
+    async classify(root, jobId) {
+      const signal = newJob(jobId); const c = classifier(300); let n = 0;
+      try {
+        for await (const e of walk(root || os.homedir(), signal)) {
+          if (e.dir) continue; const name = path.basename(e.p);
+          if (!settings.showHidden && name.startsWith('.')) continue;
+          let st; try { st = await fsp.stat(e.p); } catch { continue; }
+          c.add({ path: e.p, name, size: st.size, mtime: st.mtimeMs, ext: extOf(name), cat: catOf(name), isDir: false });
+          if (++n % 500 === 0) progress(jobId, { label: 'Classifying', scanned: n });
+        }
+      } finally { endJob(jobId); }
+      const r = c.result(); for (const v of Object.values(r.collections)) v.items = v.items.map((f) => ({ ...f, hidden: f.name.startsWith('.') }));
+      return r;
+    },
+    async identify(p) { const r = await fileReader(p); try { return sniff(await r.read(64)); } finally { await r.close(); } },
 
     cancel: async (jobId) => { jobs.get(jobId)?.abort(); return true; },
   };

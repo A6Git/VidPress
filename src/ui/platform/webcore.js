@@ -12,6 +12,7 @@ import { createZip, extractZip, listZip, gzipStream, gunzipStream } from '../../
 import { catOf, uniqueName, CATS } from '../../core/util.js';
 const EXT_MAP = Object.fromEntries(Object.entries(CATS).flatMap(([c, l]) => l.map((e) => [e, c])));
 import { createSHA256 } from 'hash-wasm';
+import { classifier, sniff, RULES_FOR_NATIVE } from '../../core/classify.js';
 
 const join = (a, b) => (a.endsWith('/') ? a + b : a + '/' + b);
 const dirname = (p) => { const i = p.replace(/\/$/, '').lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); };
@@ -21,7 +22,8 @@ const rid = (n = 16) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) =
 export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
   const store = join(drv.privateDir, 'store');
   const trash = join(drv.privateDir, 'recycle');
-  const isInternal = (p) => p.startsWith(drv.privateDir);
+  const QH = '.xfq';
+  const isInternal = (p) => p.startsWith(drv.privateDir) || p.split('/').includes(QH);
   const vkdf = kdf || { memKiB: 32768, iterations: 3, parallelism: 1 }; // phones: 32 MiB Argon2id
   const exists = async (p) => { try { await drv.stat(p); return true; } catch { return false; } };
   const jobs = new Map();
@@ -30,7 +32,7 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
   const chk = (s) => { if (s && s.aborted) throw new Error('Cancelled'); };
   const progress = (id, d) => id && emit('progress', { jobId: id, ...d });
 
-  const DEFAULTS = { showHidden: false, systemHidden: false, recycleBin: true, thumbnails: true, showFolderIcons: true, viewMode: 'grid', sortBy: 'name', sortDir: 'asc', theme: 'ocean', crystalViewer: true, homeDir: drv.homeDir, downloadPath: join(drv.homeDir, 'Download'), appLock: false, vaultAutoLockMin: 5, loggerNotify: true, cleanHistoryOnExit: false, zipLevel: 6, secureDelete: true, language: 'auto', confirmDelete: true };
+  const DEFAULTS = { showHidden: false, systemHidden: false, recycleBin: true, thumbnails: true, showFolderIcons: true, viewMode: 'grid', sortBy: 'name', sortDir: 'asc', theme: 'crystal', crystalViewer: true, homeDir: drv.homeDir, downloadPath: join(drv.homeDir, 'Download'), appLock: false, vaultAutoLockMin: 5, loggerNotify: true, cleanHistoryOnExit: false, zipLevel: 6, secureDelete: true, language: 'auto', confirmDelete: true };
   let settings = { ...DEFAULTS };
   try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('xf.settings') || '{}') }; } catch {}
   const save = () => { try { localStorage.setItem('xf.settings', JSON.stringify(settings)); } catch {} };
@@ -69,13 +71,29 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
   const tIndex = join(trash, 'index.json');
 
   // vault
-  const vFile = join(store, 'vault.json'), vIndex = join(store, 'index.xflr');
+  // vault slots (main + optional decoy), indistinguishable on disk
+  const slotsRoot = join(store, 'slots');
+  let slot = null; // active slot dir
+  const vFileOf = (d) => join(d, 'vault.json');
+  async function listSlots() {
+    await drv.mkdir(slotsRoot);
+    if (await exists(join(store, 'vault.json'))) { // migrate v1 single vault
+      const d = join(slotsRoot, rid(8)); await drv.mkdir(d);
+      for (const e of await drv.readdir(store)) if (e.name === 'vault.json' || e.name === 'index.xflr' || /^[0-9a-f]{2}$/.test(e.name)) await drv.rename(join(store, e.name), join(d, e.name));
+    }
+    const out = []; for (const e of await drv.readdir(slotsRoot)) if (e.isDir && await exists(vFileOf(join(slotsRoot, e.name)))) out.push(join(slotsRoot, e.name));
+    return out;
+  }
   let vKey = null, vList = null, lockT = null;
   const touch = () => { clearTimeout(lockT); if (settings.vaultAutoLockMin > 0) lockT = setTimeout(() => { vKey = null; vList = null; emit('vault', { locked: true }); }, settings.vaultAutoLockMin * 60000); };
   const needV = () => { if (!vKey) throw new Error('Vault is locked'); touch(); };
-  const saveV = async () => writeBytes(vIndex, await X.encryptBytes(new TextEncoder().encode(JSON.stringify(vList)), { key: vKey, meta: { t: 'index' } }));
-  const blobPath = (id) => join(join(store, id.slice(0, 2)), id);
+  const saveV = async () => writeBytes(join(slot, 'index.xflr'), await X.encryptBytes(new TextEncoder().encode(JSON.stringify(vList)), { key: vKey, meta: { t: 'index' } }));
+  const blobPath = (id) => join(join(slot, id.slice(0, 2)), id);
 
+  const kdfFor = (strength) => (strength && X.KDF_PRESETS[strength] ? (strength === 'paranoid' ? { memKiB: 131072, iterations: 6, parallelism: 1 } : X.KDF_PRESETS[strength]) : vkdf); // phones: paranoid capped at 128 MiB
+  async function kfDigest(p) { if (!p) return null; const h = await createSHA256(); h.init(); const r = reader(p); let n = 0; for (;;) { const b = await r(1 << 20); if (!b.length) break; n += b.length; h.update(b); } if (!n) throw new Error('Key file is empty'); return h.digest('binary'); }
+  async function expandFiles(paths, sig) { const out = []; for (const p of paths) { const st = await drv.stat(p); if (st.isDir) { for await (const e of walk(p, sig)) if (!e.dir) out.push(e.p); } else out.push(p); } return out; }
+  const qhFile = join(drv.privateDir, 'quickhide.json');
   const logged = [];
   const NATIVE = typeof drv.scan === 'function';
   if (NATIVE && drv.onScanProgress) drv.onScanProgress((d) => d.id && emit('progress', { jobId: d.id, label: 'Scanning', scanned: d.scanned, bytes: d.bytes }));
@@ -207,26 +225,29 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
     },
     async cleanerRun(paths) { let freed = 0; for (const p of paths) { try { freed += (await sizeOf(p)).bytes; await drv.rm(p, { recursive: true }); } catch {} } return { freed }; },
 
-    async encrypt(paths, password, { deleteOriginal = false } = {}, id) {
+    async encrypt(paths, password, { deleteOriginal = false, strength, keyfile } = {}, id) {
       const sig = newJob(id); const out = [];
+      const kf = await kfDigest(keyfile); const kdf = kdfFor(strength);
       try {
-        for (const p of paths) {
-          const st = await drv.stat(p); if (st.isDir) throw new Error('Folders: use "Zip + encrypt"');
+        for (const p of await expandFiles(paths, sig)) {
+          if (p.endsWith('.xflr')) continue;
+          const st = await drv.stat(p);
           const dir = dirname(p); const n = await uniqueName((x) => join(dir, x), basename(p) + '.xflr', exists); const dst = join(dir, n); const tmp = dst + '.part';
           const w = await drv.writer(tmp); const r = reader(p);
-          try { await X.encryptStream({ read: async (k) => { chk(sig); return r(k); }, write: w.write, password, kdf: vkdf, total: st.size, meta: { name: basename(p), size: st.size, mtime: st.mtime }, onProgress: (d, t) => progress(id, { done: d, total: t, label: `Encrypting ${basename(p)}` }) }); await w.close(); }
+          try { await X.encryptStream({ read: async (k) => { chk(sig); return r(k); }, write: w.write, password, kdf, keyfile: kf, total: st.size, meta: { name: basename(p), size: st.size, mtime: st.mtime }, onProgress: (d, t) => progress(id, { done: d, total: t, label: `Encrypting ${basename(p)}` }) }); await w.close(); }
           catch (e) { await w.close(); await drv.rm(tmp, {}); throw e; }
           await drv.rename(tmp, dst); if (deleteOriginal) await secureUnlink(p); out.push(dst);
         }
         return out;
       } finally { endJob(id); }
     },
-    async decrypt(paths, password, { deleteEncrypted = false } = {}, id) {
+    async decrypt(paths, password, { deleteEncrypted = false, keyfile } = {}, id) {
       const sig = newJob(id); const out = [];
+      const kf = await kfDigest(keyfile);
       try {
-        for (const p of paths) {
+        for (const p of (await expandFiles(paths, sig)).filter((x) => x.endsWith('.xflr'))) {
           const dir = dirname(p); const tmp = join(dir, `.xflr-${rid(6)}.part`); const w = await drv.writer(tmp); const r = reader(p); let meta;
-          try { meta = await X.decryptStream({ read: async (k) => { chk(sig); return r(k); }, write: w.write, password, onProgress: (d, t) => progress(id, { done: d, total: t, label: 'Decrypting' }) }); await w.close(); }
+          try { meta = await X.decryptStream({ read: async (k) => { chk(sig); return r(k); }, write: w.write, password, keyfile: kf, onProgress: (d, t) => progress(id, { done: d, total: t, label: 'Decrypting' }) }); await w.close(); }
           catch (e) { await w.close(); await drv.rm(tmp, {}); throw e; }
           const n = await uniqueName((x) => join(dir, x), basename(meta.name || basename(p).replace(/\.xflr$/, '')), exists); await drv.rename(tmp, join(dir, n));
           if (deleteEncrypted) await drv.rm(p, {}); out.push(join(dir, n));
@@ -234,7 +255,7 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
         return out;
       } finally { endJob(id); }
     },
-    async inspectEncrypted(p) { const h = await X.readHeader(reader(p)); return { mode: h.mode === 1 ? 'password' : 'vault-key', kdf: h.kdf, chunkSize: h.chunkSize, cipher: 'AES-256-GCM', kdfName: 'Argon2id' }; },
+    async inspectEncrypted(p) { const h = await X.readHeader(reader(p)); return { mode: { 1: 'password', 2: 'vault-key', 3: 'password + key file' }[h.mode], kdf: h.kdf, chunkSize: h.chunkSize, cipher: 'AES-256-GCM', kdfName: 'Argon2id' }; },
 
     async zip(paths, destZip, { level, password } = {}, id) {
       const sig = newJob(id); const entries = [];
@@ -267,11 +288,31 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
     },
     async gzip(p) { const w = await drv.writer(p + '.gz'); try { await gzipStream(reader(p), w.write); } finally { await w.close(); } return p + '.gz'; },
 
-    async vaultStatus() { await drv.mkdir(store); return { exists: await exists(vFile), unlocked: !!vKey, count: vList ? vList.length : null }; },
-    async vaultSetup(pw) { if (await exists(vFile)) throw new Error('Vault already exists'); if (!pw || pw.length < 4) throw new Error('Use at least 4 characters'); const { record, key } = await X.createVault(pw, vkdf); await writeJSON(vFile, record); vKey = key; vList = []; await saveV(); touch(); return true; },
-    async vaultUnlock(pw) { const rec = await readJSON(vFile, null); if (!rec) throw new Error('No vault'); vKey = await X.unlockVault(rec, pw); try { const st = await drv.stat(vIndex); vList = JSON.parse(new TextDecoder().decode((await X.decryptBytes(await drv.read(vIndex, 0, st.size), { key: vKey })).data)); } catch { vList = []; } touch(); return true; },
-    async vaultLock() { vKey = null; vList = null; clearTimeout(lockT); return true; },
-    async vaultChangePassword(o, n) { const rec = await readJSON(vFile, null); await writeJSON(vFile, await X.rewrapVault(rec, o, n)); return true; },
+    async vaultStatus() { return { exists: (await listSlots()).length > 0, unlocked: !!vKey, count: vList ? vList.length : null }; },
+    async _newSlot(pw, open) {
+      const { record, key } = await X.createVault(pw, vkdf); const d = join(slotsRoot, rid(8)); await drv.mkdir(d); await writeJSON(vFileOf(d), record);
+      const prev = [slot, vKey, vList]; slot = d; vKey = key; vList = []; await saveV();
+      if (!open) [slot, vKey, vList] = prev; else touch(); return true;
+    },
+    async vaultSetup(pw) { if ((await listSlots()).length) throw new Error('Vault already exists'); if (!pw || pw.length < 4) throw new Error('Use at least 4 characters'); return api0._newSlot(pw, true); },
+    async vaultAddSecond(pw) {
+      needV(); if (!pw || pw.length < 4) throw new Error('Use at least 4 characters');
+      const slots = await listSlots();
+      for (const d of slots) { let ok = false; try { await X.unlockVault(await readJSON(vFileOf(d), null), pw); ok = true; } catch {} if (ok) throw new Error('That password already opens a vault'); }
+      if (slots.length >= 4) throw new Error('Maximum number of vaults reached');
+      return api0._newSlot(pw, false);
+    },
+    async vaultUnlock(pw) {
+      for (const d of await listSlots()) {
+        let key; try { key = await X.unlockVault(await readJSON(vFileOf(d), null), pw); } catch { continue; }
+        slot = d; vKey = key;
+        try { const ix = join(d, 'index.xflr'); const st = await drv.stat(ix); vList = JSON.parse(new TextDecoder().decode((await X.decryptBytes(await drv.read(ix, 0, st.size), { key })).data)); } catch { vList = []; }
+        touch(); return true;
+      }
+      throw new Error('Wrong vault password');
+    },
+    async vaultLock() { vKey = null; vList = null; slot = null; clearTimeout(lockT); return true; },
+    async vaultChangePassword(o, n) { needV(); await writeJSON(vFileOf(slot), await X.rewrapVault(await readJSON(vFileOf(slot), null), o, n)); return true; },
     async vaultList() { needV(); return vList.slice(); },
     async vaultHide(paths, id) {
       needV(); newJob(id);
@@ -279,7 +320,7 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
         for (const p of paths) {
           const st = await drv.stat(p);
           if (st.isDir) { const kids = []; for await (const e of walk(p)) if (!e.dir) kids.push(e.p); await api0.vaultHide(kids, id); await drv.rm(p, { recursive: true }); continue; }
-          const vid = rid(16); await drv.mkdir(join(store, vid.slice(0, 2))); const w = await drv.writer(blobPath(vid));
+          const vid = rid(16); await drv.mkdir(join(slot, vid.slice(0, 2))); const w = await drv.writer(blobPath(vid));
           try { await X.encryptStream({ read: reader(p), write: w.write, key: vKey, total: st.size, meta: { name: basename(p) }, onProgress: (d, t) => progress(id, { done: d, total: t, label: `Hiding ${basename(p)}` }) }); await w.close(); }
           catch (e) { await w.close(); await drv.rm(blobPath(vid), {}); throw e; }
           vList.push({ id: vid, name: basename(p), from: p, size: st.size, mtime: st.mtime, hiddenAt: Date.now(), cat: catOf(p) }); await saveV(); await secureUnlink(p);
@@ -313,10 +354,38 @@ export function createWebCore(drv, { emit = () => {}, kdf } = {}) {
     async shareStop() { return { running: false }; },
     async shareConnect(url) { shareClient = url; return true; },
 
+    async makeKeyfile(dir) { const n = await uniqueName((x) => join(dir, x), 'xfiler.key', exists); const w = await drv.writer(join(dir, n)); await w.write(crypto.getRandomValues(new Uint8Array(64))); await w.close(); return join(dir, n); },
+    async quickHide(paths) {
+      const list = await readJSON(qhFile, []); const holder = join(drv.homeDir, QH);
+      await drv.mkdir(holder); if (!(await exists(join(holder, '.nomedia')))) { const w = await drv.writer(join(holder, '.nomedia')); await w.close(); }
+      for (const p of paths) { if (isInternal(p)) continue; const st = await drv.stat(p); const qid = rid(8); await moveAny(p, join(holder, qid)); list.push({ id: qid, holder, from: p, name: basename(p), isDir: st.isDir, size: st.isDir ? 0 : st.size, cat: st.isDir ? 'folder' : catOf(p), at: Date.now() }); }
+      await writeJSON(qhFile, list); return true;
+    },
+    quickList: () => readJSON(qhFile, []),
+    async quickUnhide(ids) {
+      const list = await readJSON(qhFile, []); const keep = []; const out = [];
+      for (const it of list) { if (!ids.includes(it.id)) { keep.push(it); continue; } const dir = dirname(it.from); await drv.mkdir(dir); const n = await uniqueName((x) => join(dir, x), it.name, exists); await moveAny(join(it.holder, it.id), join(dir, n)); out.push(join(dir, n)); }
+      await writeJSON(qhFile, keep); return out;
+    },
+    async classify(root, id) {
+      root = root || drv.homeDir;
+      if (NATIVE) {
+        newJob(id);
+        try {
+          const r = await nscan(root, 'classify', id, { rules: RULES_FOR_NATIVE, keep: 300 });
+          for (const v of Object.values(r.collections)) v.items = v.items.map(nEntry);
+          return { files: r.files, collections: r.collections };
+        } finally { endJob(id); }
+      }
+      const sig = newJob(id); const c = classifier(300); let n = 0;
+      try { for await (const e of walk(root, sig)) { if (e.dir) continue; const name = basename(e.p); if (!settings.showHidden && e.p.includes('/.')) continue; c.add({ path: e.p, name, size: e.size, mtime: e.mtime, ext: name.includes('.') ? name.split('.').pop().toLowerCase() : '', cat: catOf(name), isDir: false, hidden: name.startsWith('.') }); if (++n % 300 === 0) progress(id, { label: 'Classifying', scanned: n }); } } finally { endJob(id); }
+      return c.result();
+    },
+    async identify(p) { return sniff(await drv.read(p, 0, 64)); },
     cancel: async (id) => { const j = jobs.get(id); if (j) j.aborted = true; if (drv.cancelScan) drv.cancelScan(id).catch(() => {}); return true; },
   };
   // any mutation makes the cached library counts stale
-  for (const k of ['transfer', 'remove', 'encrypt', 'decrypt', 'vaultHide', 'vaultRestore', 'cleanerRun', 'trashRestore', 'trashEmpty', 'extract', 'zip', 'rename', 'newFile']) {
+  for (const k of ['transfer', 'remove', 'encrypt', 'decrypt', 'vaultHide', 'vaultRestore', 'cleanerRun', 'trashRestore', 'trashEmpty', 'extract', 'zip', 'rename', 'newFile', 'quickHide', 'quickUnhide']) {
     const f = api0[k]; api0[k] = async (...a) => { try { return await f(...a); } finally { dirty(); } };
   }
   return api0;

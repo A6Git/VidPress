@@ -8,6 +8,8 @@ import { $, $$, h, esc, toast, errToast, modal, confirmBox, promptBox, passwordB
 import { fmtSize, fmtDate, catOf, extOf, isText, COMPANY, COMPANY_PLACE } from '../core/util.js';
 import { openViewer } from './viewer.js';
 import * as pages from './pages.js';
+import { COLLECTIONS } from '../core/classify.js';
+const COLL_LABEL = Object.fromEntries(COLLECTIONS.map((c) => [c.id, c.label]));
 
 export const S = {
   P: null, info: null, settings: null, counts: {},
@@ -50,9 +52,9 @@ async function boot() {
   if (S.settings.appLock && S.settings.lockHash) await lockScreen();
   render();
   refreshCounts();
-  bindKeys();
+  bindKeys(); bindRipple();
   S.P.onBack?.(androidBack);
-  S.P.onResume?.(async () => { if (S.needPerm) { try { const r = await S.P.driver.native.hasAllFilesAccess(); if (r.granted) { S.needPerm = false; S.info = await call('info'); render(); refreshCounts(); } } catch {} } });
+  S.P.onResume?.(async () => { if (S.needPerm) { try { const r = await S.P.driver.native.hasAllFilesAccess(); if (r.granted) { S.needPerm = false; S.info = await call('info'); S.classified = null; render(); refreshCounts(); } } catch {} } });
   if (S.P.kind === 'desktop') { const f = await call('launchFile').catch(() => null); if (f) { openDir(parentOf(f)); decryptPaths([f]); } }
 }
 function androidBack() {
@@ -70,20 +72,28 @@ function androidBack() {
 function newTab(loc) { return { loc, back: [], fwd: [] }; }
 function saveTabs() { try { localStorage.setItem('xf.tabs', JSON.stringify(S.tabs.map((t) => ({ loc: t.loc })))); } catch {} }
 export function applyTheme() { document.documentElement.dataset.theme = S.settings.theme || 'ocean'; }
-async function refreshCounts() { try { S.counts = await call('categoryCounts'); renderRail(); if (tab().loc.page === 'home') renderHome(); } catch {} }
+async function refreshCounts() { S.classified = null; try { S.counts = await call('categoryCounts'); renderRail(); if (tab().loc.page === 'home') renderHome(); } catch {} }
 
-/* ---------------- navigation ---------------- */
+/* ---------------- navigation (fluid view transitions) ---------------- */
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function transition(dir, update) {
+  document.documentElement.dataset.nav = dir;
+  if (!document.startViewTransition || reduceMotion.matches) { update(); return; }
+  // let fast screens finish inside the transition; slow scans continue after it
+  document.startViewTransition(() => Promise.race([update(), new Promise((r) => setTimeout(r, 160))])).finished.catch(() => {});
+}
+let animateItems = false;
 export function go(loc, { newTabFlag = false, replace = false } = {}) {
   S.sel.clear();
   if (newTabFlag) { S.tabs.push(newTab(loc)); S.active = S.tabs.length - 1; }
   else { const t = tab(); if (!replace) { t.back.push(t.loc); t.fwd = []; } t.loc = loc; }
-  closeRail(); saveTabs(); render();
+  closeRail(); saveTabs(); animateItems = true; transition('fwd', render);
 }
 export const openDir = (path, opts) => go({ dir: path }, opts);
-function goBack() { const t = tab(); if (!t.back.length) { if (t.loc.dir) { const p = parentOf(t.loc.dir); if (p && p !== t.loc.dir) return go({ dir: p }, { replace: true }); } return; } t.fwd.push(t.loc); t.loc = t.back.pop(); S.sel.clear(); saveTabs(); render(); }
-function goFwd() { const t = tab(); if (!t.fwd.length) return; t.back.push(t.loc); t.loc = t.fwd.pop(); S.sel.clear(); saveTabs(); render(); }
+function goBack() { const t = tab(); if (!t.back.length) { if (t.loc.dir) { const p = parentOf(t.loc.dir); if (p && p !== t.loc.dir) return go({ dir: p }, { replace: true }); } return; } t.fwd.push(t.loc); t.loc = t.back.pop(); S.sel.clear(); saveTabs(); animateItems = true; transition('back', render); }
+function goFwd() { const t = tab(); if (!t.fwd.length) return; t.back.push(t.loc); t.loc = t.fwd.pop(); S.sel.clear(); saveTabs(); animateItems = true; transition('fwd', render); }
 function goUp() { const d = tab().loc.dir; if (!d) return; const p = parentOf(d); if (p && p !== d) openDir(p); }
-const locTitle = (l) => l.page ? ({ home: 'Home', analyzer: 'Space analyzer', cleaner: 'Cleaner', vault: 'Vault', recycle: 'Recycle bin', network: 'Network', logger: 'Logger', settings: 'Settings', about: 'About', help: 'User manual', editor: 'Note editor', archive: 'Archive', duplicates: 'Duplicates' }[l.page] || l.page) : l.cat ? CAT_META[l.cat]?.label : l.search ? `“${l.search}”` : (baseName(l.dir) || l.dir);
+const locTitle = (l) => l.collection ? (COLL_LABEL[l.collection] || 'Collection') : l.page ? ({ collections: 'Smart collections', home: 'Home', analyzer: 'Space analyzer', cleaner: 'Cleaner', vault: 'Vault', recycle: 'Recycle bin', network: 'Network', logger: 'Logger', settings: 'Settings', about: 'About', help: 'User manual', editor: 'Note editor', archive: 'Archive', duplicates: 'Duplicates' }[l.page] || l.page) : l.cat ? CAT_META[l.cat]?.label : l.search ? `“${l.search}”` : (baseName(l.dir) || l.dir);
 
 /* ---------------- shell ---------------- */
 function buildShell() {
@@ -116,6 +126,7 @@ function renderRail() {
     ${S.info.drives.map((d) => a({ dir: d.path }, d.name, 'pc', l.dir === d.path)).join('')}
     ${S.favorites.map((f) => a({ dir: f }, baseName(f), 'star', l.dir === f)).join('')}
     <h4>Library</h4>
+    ${a({ page: 'collections' }, 'Smart collections', 'crystal', l.page === 'collections' || !!l.collection)}
     ${['images', 'videos', 'music', 'docs', 'apps', 'archives'].map((k) => a({ cat: k }, CAT_META[k].label, CAT_META[k].icon, l.cat === k, c[k] ?? '')).join('')}
     <h4>Protect</h4>
     ${a({ page: 'vault' }, 'Vault (hidden files)', 'vault', l.page === 'vault')}
@@ -132,7 +143,7 @@ function renderRail() {
     ${sw('recycleBin', 'Recycle bin')}${sw('showHidden', 'Show hidden files')}${sw('thumbnails', 'Thumbnails')}
     ${a({ page: 'settings' }, 'Settings', 'settings', l.page === 'settings')}
     ${a({ page: 'help' }, 'User manual', 'help', l.page === 'help')}
-    <div class="foot">Xfiler 1.0 · ${S.P.kind}<br>${COMPANY}<br>${COMPANY_PLACE}</div>`;
+    <div class="foot">Xfiler ${XF_VERSION} · ${S.P.kind}<br>${COMPANY}<br>${COMPANY_PLACE}</div>`;
   $$('[data-go]', rail).forEach((el) => { el.onclick = (e) => { e.preventDefault(); go(JSON.parse(el.dataset.go), { newTabFlag: e.ctrlKey || e.metaKey }); }; });
   $$('[data-set]', rail).forEach((el) => { el.onchange = async () => { S.settings = await call('setSettings', { [el.dataset.set]: el.checked }); if (tab().loc.dir || tab().loc.cat) render(); }; });
 }
@@ -152,7 +163,7 @@ export async function render() {
   try {
     if (l.page === 'home') return renderHome();
     if (l.page) return pages.render(l, view, api);
-    if (l.dir || l.cat || l.search) return renderBrowser();
+    if (l.dir || l.cat || l.search || l.collection) return renderBrowser();
   } catch (e) { errToast(e); }
 }
 
@@ -173,11 +184,12 @@ async function renderHome() {
       ${S.info.drives.length > 1 ? `<div class="drives">${S.info.drives.map((d) => `<button class="drive" data-go='${esc(JSON.stringify({ dir: d.path }))}'><b>${esc(d.name)}</b> ${fmtSize(d.free)} free</button>`).join('')}</div>` : ''}
     </section>
     <div class="group"><h3>Library</h3><div class="tiles">
+      ${tile({ page: 'collections' }, 'Smart collections', 'crystal', 'linear-gradient(135deg,#1b6e8a,#7a4fc4)')}
       ${['images', 'videos', 'music', 'docs', 'apps', 'archives'].map((k) => tile({ cat: k }, CAT_META[k].label, CAT_META[k].icon, CAT_META[k].color, c[k])).join('')}
       ${tile({ dir: S.settings.downloadPath }, 'Downloads', 'download', '#2f6f9f')}
     </div></div>
     <div class="group"><h3>Protect</h3><div class="tiles">
-      ${tile({ page: 'vault' }, 'Vault', 'vault', 'var(--indigo)')}
+      ${tile({ page: 'vault' }, 'Vault', 'vault', 'linear-gradient(135deg,#1d3a5f,#102037)')}
       ${tile({ cat: 'encrypted' }, 'Encrypted files', 'encrypted', 'var(--c-encrypted)', c.encrypted)}
       ${tile({ page: 'recycle' }, 'Recycle bin', 'trash', '#6c7a88', c.recycle)}
     </div></div>
@@ -225,6 +237,7 @@ async function renderBrowser() {
   view.innerHTML = '<div class="empty">Loading…</div>';
   try {
     if (l.dir) { const r = await call('list', l.dir); items = r.items; }
+    else if (l.collection) { if (!S.classified) S.classified = await runJob(S.P, 'Classifying files', (id) => call('classify', S.info.home, id)); items = (S.classified?.collections[l.collection]?.items || []).map((f) => ({ ...f, cat: f.cat || catOf(f.name) })); title = COLL_LABEL[l.collection]; }
     else if (l.cat) { items = (await runJob(S.P, `Collecting ${CAT_META[l.cat].label.toLowerCase()}`, (id) => call('category', l.cat, id))) || []; title = CAT_META[l.cat].label; }
     else { items = (await runJob(S.P, `Searching for “${l.search}”`, (id) => call('search', l.root, l.search, id))) || []; title = `Results for “${l.search}”`; }
   } catch (e) {
@@ -243,7 +256,7 @@ async function renderBrowser() {
   } else crumbs = `<button>${esc(title)} · ${S.items.length.toLocaleString()} items</button>`;
   view.innerHTML = `<div class="crumbs"><button class="ibtn sm" data-a="back" aria-label="Back">${icon('back')}</button>${dir ? `<button class="ibtn sm" data-a="up" aria-label="Up one folder">${icon('up')}</button>` : ''}${crumbs}<span class="spacer"></span>
     <div class="toolbar">${dir ? `<button class="ibtn sm" data-a="new" aria-label="New">${icon('plus')}</button>` : ''}<button class="ibtn sm" data-a="sort" aria-label="Sort">${icon('sort')}</button><button class="ibtn sm" data-a="view" aria-label="Toggle view">${icon(v === 'grid' ? 'list' : 'grid')}</button><button class="ibtn sm" data-a="refresh" aria-label="Refresh">${icon('refresh')}</button></div></div>
-    ${S.items.length ? `<div class="files ${v}" role="listbox" aria-multiselectable="true">${S.items.map((it, i) => `<div class="item ${it.hidden ? 'hiddenf' : ''} ${S.clip?.mode === 'cut' && S.clip.paths.includes(it.path) ? 'cut' : ''}" role="option" tabindex="0" data-i="${i}" title="${esc(it.name)}"><span class="tick">${icon('check')}</span><div class="thumb">${thumbHtml(it)}</div><div><div class="nm">${esc(it.name)}</div>${!dir ? `<div class="sub">${esc(parentOf(it.path) || '')}</div>` : ''}</div><div class="meta">${it.isDir ? '' : fmtSize(it.size) + '<br>'}${fmtDate(it.mtime)}</div></div>`).join('')}</div>`
+    ${S.items.length ? `<div class="files ${v}" role="listbox" aria-multiselectable="true">${S.items.map((it, i) => `<div class="item ${it.hidden ? 'hiddenf' : ''} ${S.clip?.mode === 'cut' && S.clip.paths.includes(it.path) ? 'cut' : ''}" role="option" tabindex="0" data-i="${i}" style="--i:${Math.min(i, 24)}" title="${esc(it.name)}"><span class="tick">${icon('check')}</span><div class="thumb">${thumbHtml(it)}</div><div><div class="nm">${esc(it.name)}</div>${!dir ? `<div class="sub">${esc(parentOf(it.path) || '')}</div>` : ''}</div><div class="meta">${it.isDir ? '' : fmtSize(it.size) + '<br>'}${fmtDate(it.mtime)}</div></div>`).join('')}</div>`
       : `<div class="empty">${icon(dir ? 'folder' : 'search')}<p>${dir ? 'This folder is empty.' : 'Nothing found.'}</p>${dir ? '<button class="btn quiet" data-a="new">Create something here</button>' : ''}</div>`}`;
   if (S.P.lazyThumbs) {
     const io = new IntersectionObserver((ents) => { for (const en of ents) { if (!en.isIntersecting) continue; const img = en.target; io.unobserve(img);
@@ -263,6 +276,7 @@ async function renderBrowser() {
     files.addEventListener('touchend', (e) => { if (pressT === null) e.preventDefault(); clearTimeout(pressT); }, { passive: false });
     files.addEventListener('touchmove', () => clearTimeout(pressT), { passive: true });
   }
+  if (animateItems) { $$('.files .item', view).slice(0, 40).forEach((el) => el.classList.add('enter')); animateItems = false; }
   paintSel();
 }
 const isTouch = matchMedia('(pointer: coarse)').matches;
@@ -308,6 +322,7 @@ async function browserAction(a, e) {
     const r = (e.currentTarget.getBoundingClientRect?.() || { left: e.clientX, bottom: e.clientY });
     return ctxMenu(r.left - 120, r.bottom + 4, [
       { label: 'New folder', icon: 'folder', run: async () => { const n = await promptBox('New folder', 'Folder name', 'New folder'); if (n) { try { await call('mkdir', l.dir, n); render(); } catch (er) { errToast(er); } } } },
+      { label: 'Create key file', icon: 'key', run: async () => { try { const p = await call('makeKeyfile', l.dir); S.keyfile = p; toast(`Created ${baseName(p)} and set it as the key file. Back it up — files encrypted with it need it to open.`); render(); } catch (er) { errToast(er); } } },
       { label: 'New text file', icon: 'note', run: async () => { const n = await promptBox('New file', 'File name', 'Untitled.txt'); if (n) { try { const p = await call('newFile', l.dir, n); go({ page: 'editor', path: p }); } catch (er) { errToast(er); } } } },
       { label: S.favorites.includes(l.dir) ? 'Remove from favorites' : 'Add folder to favorites', icon: 'star', run: () => toggleFav(l.dir) },
     ]);
@@ -319,35 +334,87 @@ async function paste() {
   const { mode, paths } = S.clip; const dest = tab().loc.dir;
   const r = await runJob(S.P, mode === 'cut' ? 'Moving' : 'Copying', (id) => call('transfer', paths, dest, { move: mode === 'cut' }, id));
   if (r) { toast(`${mode === 'cut' ? 'Moved' : 'Copied'} ${r.length} item${r.length === 1 ? '' : 's'}`); if (mode === 'cut') S.clip = null; }
-  render(); refreshCounts();
+  S.classified = null; render(); refreshCounts();
 }
 export async function deletePaths(paths) {
   const bin = S.settings.recycleBin;
   if (S.settings.confirmDelete) { const ok = await confirmBox(bin ? 'Move to recycle bin?' : 'Delete permanently?', `${paths.length} item${paths.length > 1 ? 's' : ''} ${bin ? 'will go to the recycle bin. You can restore them later.' : 'will be deleted. This cannot be undone.'}`, bin ? 'Move to bin' : 'Delete', !bin); if (!ok) return false; }
   try { await call('remove', paths, {}); toast(bin ? 'Moved to recycle bin' : 'Deleted'); refreshCounts(); return true; } catch (e) { errToast(e); return false; }
 }
+/* ---------- encryption (v2: strength presets, key file, folders) ---------- */
+function keyfileRow() {
+  return `<div class="field"><label>Key file (optional second factor)</label><div class="kfrow"><span class="kfname">${S.keyfile ? esc(baseName(S.keyfile)) : 'None'}</span>${S.P.kind === 'desktop' ? '<button class="btn quiet" data-kf="pick" type="button">Choose…</button>' : ''}${S.keyfile ? '<button class="btn quiet" data-kf="clear" type="button">Remove</button>' : ''}</div><small class="hint">${S.P.kind === 'desktop' ? 'Any file works (a photo, a song, or one made with “Create key file”).' : 'Long-press any file → More → “Use as key file”.'} Without the key file, the password alone opens nothing.</small></div>`;
+}
+function bindKeyfile(w) {
+  const pick = $('[data-kf=pick]', w); if (pick) pick.onclick = async () => { const f = await call('pickFile'); if (f) { S.keyfile = f; $('.kfname', w).textContent = baseName(f); } };
+  const clr = $('[data-kf=clear]', w); if (clr) clr.onclick = () => { S.keyfile = null; $('.kfname', w).textContent = 'None'; clr.remove(); };
+}
 export async function encryptPaths(paths) {
-  const r = await passwordBox({ title: 'Encrypt with a password', text: 'Files become .xflr (AES-256-GCM, Argon2id key). Without the password they cannot be opened — there is no recovery.', confirm: true, options: [{ key: 'del', label: 'Securely remove the originals', checked: true }] });
+  const lbl = ['Weak', 'Fair', 'Good', 'Strong', 'Very strong'], col = ['#e2574c', '#e09a3a', '#c9b23a', '#3c9d5f', '#1b6e8a'];
+  const { strength: pwStrength } = await import('./lib.js');
+  const r = await modal({
+    title: 'Encrypt',
+    body: `<p>Files become <b>.xflr</b> — AES-256-GCM with an Argon2id key. Folders are encrypted file by file. There is no password recovery.</p>
+      <div class="field"><label>Password</label><input type="password" class="p1" autocomplete="new-password"></div>
+      <div class="meter"><i style="width:0"></i></div><div class="strength">Use 12+ characters, or a phrase of 4+ words.</div>
+      <div class="field"><label>Type it again</label><input type="password" class="p2" autocomplete="new-password"></div>
+      <div class="field"><label>Protection level</label><div class="seg wide" role="radiogroup">
+        <button type="button" data-s="standard" class="on">Standard</button><button type="button" data-s="strong">Strong</button><button type="button" data-s="paranoid">Paranoid</button></div>
+        <small class="hint" id="shint">Fast unlock. Good for everyday files.</small></div>
+      ${keyfileRow()}
+      <label class="check"><input type="checkbox" class="del" checked> Securely remove the originals</label>`,
+    onOpen: (w) => {
+      $('.p1', w).oninput = (e) => { const v = pwStrength(e.target.value); const m = $('.meter i', w); m.style.width = `${(v + 1) * 20}%`; m.style.background = col[v]; $('.strength', w).textContent = e.target.value ? `${lbl[v]} password` : ''; };
+      const hints = { standard: 'Fast unlock. Good for everyday files.', strong: 'About 2–4× slower to open — and to guess.', paranoid: `Slowest to open; uses ${S.P.kind === 'desktop' ? '256' : '128'} MB of memory per attempt, making guessing very costly.` };
+      $$('[data-s]', w).forEach((b) => { b.onclick = () => { $$('[data-s]', w).forEach((x) => x.classList.toggle('on', x === b)); $('#shint', w).textContent = hints[b.dataset.s]; }; });
+      bindKeyfile(w);
+    },
+    actions: [{ label: 'Cancel', value: null }, {
+      label: 'Encrypt', cls: '',
+      validate: (w) => { const a = $('.p1', w).value; if (!a) { toast('Enter a password', true); return false; } if (a !== $('.p2', w).value) { toast('Passwords do not match', true); return false; } return true; },
+      value: (w) => ({ password: $('.p1', w).value, strength: $('[data-s].on', w).dataset.s, del: $('.del', w).checked }),
+    }],
+  });
   if (!r) return;
-  const out = await runJob(S.P, 'Encrypting', (id) => call('encrypt', paths, r.password, { deleteOriginal: r.del }, id));
-  if (out) toast(`Encrypted ${out.length} file${out.length > 1 ? 's' : ''}`);
-  render(); refreshCounts();
+  const out = await runJob(S.P, 'Encrypting', (id) => call('encrypt', paths, r.password, { deleteOriginal: r.del, strength: r.strength, keyfile: S.keyfile || undefined }, id));
+  if (out) toast(`Encrypted ${out.length} file${out.length === 1 ? '' : 's'}${S.keyfile ? ' (password + key file)' : ''}`);
+  S.classified = null; render(); refreshCounts();
 }
 export async function decryptPaths(paths) {
-  const r = await passwordBox({ title: 'Decrypt', options: [{ key: 'del', label: 'Remove the .xflr file after decrypting', checked: false }] });
+  const r = await modal({
+    title: 'Decrypt',
+    body: `<div class="field"><label>Password</label><input type="password" class="p1" autocomplete="current-password"></div>${keyfileRow()}<label class="check"><input type="checkbox" class="del"> Remove the .xflr file after decrypting</label>`,
+    onOpen: (w) => bindKeyfile(w),
+    actions: [{ label: 'Cancel', value: null }, { label: 'Decrypt', cls: '', validate: (w) => !!$('.p1', w).value || (toast('Enter the password', true), false), value: (w) => ({ password: $('.p1', w).value, del: $('.del', w).checked }) }],
+  });
   if (!r) return;
-  const out = await runJob(S.P, 'Decrypting', (id) => call('decrypt', paths, r.password, { deleteEncrypted: r.del }, id));
-  if (out) toast(`Decrypted ${out.map(baseName).join(', ')}`);
-  render(); refreshCounts();
+  const out = await runJob(S.P, 'Decrypting', (id) => call('decrypt', paths, r.password, { deleteEncrypted: r.del, keyfile: S.keyfile || undefined }, id));
+  if (out) toast(`Decrypted ${out.length} file${out.length === 1 ? '' : 's'}`);
+  S.classified = null; render(); refreshCounts();
 }
-export async function hidePaths(paths) {
+
+/* ---------- hiding (v2: vault or quick hide) ---------- */
+export async function hidePaths(paths, mode) {
+  if (!mode) {
+    mode = await modal({
+      title: `Hide ${paths.length} item${paths.length === 1 ? '' : 's'}`,
+      body: `<div class="choice"><button type="button" data-m="vault" class="opt"><b>${icon('vault')} Vault — encrypted</b><span>Encrypted and moved into Xfiler’s private store. Gone from every folder, gallery and app until restored. Takes time on large files.</span></button>
+        <button type="button" data-m="quick" class="opt"><b>${icon('eyeoff')} Quick hide — instant</b><span>Moved into a hidden holding folder in a split second, even for huge videos. Galleries and other apps stop showing it, but it is <u>not encrypted</u>.</span></button></div>`,
+      onOpen: (w, close) => { $$('[data-m]', w).forEach((b) => { b.onclick = () => close(b.dataset.m); }); },
+      actions: [{ label: 'Cancel', value: null }],
+    });
+    if (!mode) return;
+  }
+  if (mode === 'quick') {
+    const r = await runJob(S.P, 'Hiding', () => call('quickHide', paths).then(() => true));
+    if (r) toast('Hidden. Find it in Vault → Quick hidden.');
+    S.classified = null; render(); refreshCounts(); return;
+  }
   const st = await call('vaultStatus');
   if (!st.unlocked) { toast(st.exists ? 'Unlock the vault first' : 'Set up the vault first'); go({ page: 'vault', pendingHide: paths }); return; }
-  const ok = await confirmBox('Hide in vault?', `${paths.length} item${paths.length > 1 ? 's' : ''} will be encrypted into the vault and removed from storage. Other apps, galleries and file browsers will no longer see them.`, 'Hide');
-  if (!ok) return;
-  const r = await runJob(S.P, 'Hiding', (id) => call('vaultHide', paths, id));
-  if (r) toast('Hidden in vault');
-  render(); refreshCounts();
+  const r = await runJob(S.P, 'Hiding in vault', (id) => call('vaultHide', paths, id));
+  if (r) toast('Encrypted into the vault');
+  S.classified = null; render(); refreshCounts();
 }
 async function zipPaths(paths, withPw) {
   const dir = parentOf(paths[0]);
@@ -365,10 +432,11 @@ async function extractHere(p, dest) {
 }
 async function properties(it) {
   const st = await call('stat', it.path);
-  const body = h(`<div><dl class="kv"><dt>Name</dt><dd>${esc(st.name)}</dd><dt>Location</dt><dd>${esc(parentOf(st.path))}</dd><dt>Type</dt><dd>${st.isDir ? 'Folder' : (CAT_META[st.cat]?.label || 'File') + ' · .' + esc(extOf(st.name))}</dd><dt>Size</dt><dd class="sz">${st.isDir ? 'Calculating…' : fmtSize(st.size) + ` (${st.size.toLocaleString()} bytes)`}</dd><dt>Modified</dt><dd>${fmtDate(st.mtime)}</dd>${st.ctime ? `<dt>Created</dt><dd>${fmtDate(st.ctime)}</dd>` : ''}${!st.isDir ? '<dt>SHA-256</dt><dd class="hash"><button class="btn quiet" style="height:30px">Calculate</button></dd>' : ''}${st.cat === 'encrypted' ? '<dt>Protection</dt><dd class="enc">…</dd>' : ''}</dl></div>`);
+  const body = h(`<div><dl class="kv"><dt>Name</dt><dd>${esc(st.name)}</dd><dt>Location</dt><dd>${esc(parentOf(st.path))}</dd><dt>Type</dt><dd>${st.isDir ? 'Folder' : (CAT_META[st.cat]?.label || 'File') + ' · .' + esc(extOf(st.name))}</dd><dt>Size</dt><dd class="sz">${st.isDir ? 'Calculating…' : fmtSize(st.size) + ` (${st.size.toLocaleString()} bytes)`}</dd><dt>Modified</dt><dd>${fmtDate(st.mtime)}</dd>${st.ctime ? `<dt>Created</dt><dd>${fmtDate(st.ctime)}</dd>` : ''}${!st.isDir ? '<dt>SHA-256</dt><dd class="hash"><button class="btn quiet" style="height:30px">Calculate</button></dd>' : ''}${!st.isDir ? '<dt>Real type</dt><dd class="sniff">Checking…</dd>' : ''}${st.cat === 'encrypted' ? '<dt>Protection</dt><dd class="enc">…</dd>' : ''}</dl></div>`);
+  if (!st.isDir) call('identify', st.path).then((r) => { const declared = extOf(st.name); const mismatch = r.ext && declared && r.ext !== declared && !(r.ext === 'zip' && /^(apk|docx|xlsx|pptx|epub|jar|odt|ods|xapk)$/.test(declared)) && !(r.ext === 'jpg' && declared === 'jpeg') && !(r.ext === 'mp4' && /^(mov|m4v|3gp|m4a)$/.test(declared)) && !(r.ext === 'txt' && isText(st.name)); $('.sniff', body).innerHTML = esc(r.label) + (mismatch ? ` <b style="color:var(--coral)">— does not match .${esc(declared)}</b>` : ''); }).catch(() => { $('.sniff', body).textContent = '—'; });
   if (st.isDir) call('folderSize', st.path).then((r) => { $('.sz', body).textContent = `${fmtSize(r.bytes)} · ${r.files.toLocaleString()} files`; }).catch(() => {});
   const hb = $('.hash button', body); if (hb) hb.onclick = async () => { hb.textContent = 'Working…'; try { const x = await call('hash', st.path); $('.hash', body).textContent = x; } catch (e) { errToast(e); } };
-  if (st.cat === 'encrypted') call('inspectEncrypted', st.path).then((r) => { $('.enc', body).textContent = `${r.cipher}, ${r.kdfName} ${r.kdf ? `${r.kdf.memKiB / 1024} MiB × ${r.kdf.iterations}` : '(vault key)'}, ${fmtSize(r.chunkSize)} authenticated chunks`; }).catch((e) => { $('.enc', body).textContent = e.message; });
+  if (st.cat === 'encrypted') call('inspectEncrypted', st.path).then((r) => { $('.enc', body).textContent = `${r.cipher}, ${r.kdfName} ${r.kdf ? `${r.kdf.memKiB / 1024} MiB × ${r.kdf.iterations}` : '(vault key)'} · ${esc(r.mode)} · ${fmtSize(r.chunkSize)} authenticated chunks`; }).catch((e) => { $('.enc', body).textContent = e.message; });
   modal({ title: 'Properties', body, actions: [{ label: 'Close' }] });
 }
 export function openItem(it) {
@@ -379,6 +447,12 @@ export function openItem(it) {
   if (c === 'encrypted') return decryptPaths([it.path]);
   if (c === 'archives' && /\.(zip|gz)$/i.test(it.name)) return go({ page: 'archive', path: it.path });
   if (isText(it.name)) return go({ page: 'editor', path: it.path });
+  if (c === 'other') return call('identify', it.path).then((r) => { // no/wrong extension: open by real content
+    if (r.cat === 'images' || r.cat === 'videos' || r.cat === 'music') return openViewer(S, [{ ...it, cat: r.cat }], 0, { onClose: () => render() });
+    if (r.ext === 'txt') return go({ page: 'editor', path: it.path });
+    if (r.ext === 'xflr') return decryptPaths([it.path]);
+    S.P.openExternal(it.path);
+  }).catch(() => S.P.openExternal(it.path));
   S.P.openExternal(it.path);
 }
 async function selAction(a, e) {
@@ -387,7 +461,7 @@ async function selAction(a, e) {
     case 'copy': case 'cut': S.clip = { mode: a, paths }; S.sel.clear(); toast(`${paths.length} item${paths.length > 1 ? 's' : ''} ready to ${a === 'cut' ? 'move' : 'copy'}. Open a folder and paste.`); render(); break;
     case 'delete': if (await deletePaths(paths)) { S.sel.clear(); render(); } break;
     case 'rename': { const it = items[0]; const n = await promptBox('Rename', 'New name', it.name); if (n && n !== it.name) { try { await call('rename', it.path, n); S.sel.clear(); render(); } catch (er) { errToast(er); } } break; }
-    case 'lock': { const enc = items.filter((i) => i.cat === 'encrypted'); if (enc.length === items.length) decryptPaths(paths); else encryptPaths(items.filter((i) => i.cat !== 'encrypted' && !i.isDir).map((i) => i.path)); break; }
+    case 'lock': { const enc = items.filter((i) => i.cat === 'encrypted'); if (enc.length === items.length) decryptPaths(paths); else encryptPaths(items.filter((i) => i.cat !== 'encrypted').map((i) => i.path)); break; }
     case 'hide': hidePaths(paths); break;
     case 'all': S.items.forEach((_, i) => S.sel.add(i)); paintSel(); break;
     case 'none': S.sel.clear(); paintSel(); break;
@@ -409,9 +483,11 @@ function itemMenu(x, y, fromBar = false) {
     { label: 'Copy', icon: 'copy', run: () => selAction('copy') }, { label: 'Cut', icon: 'cut', run: () => selAction('cut') },
     one && { label: 'Rename', icon: 'rename', run: () => selAction('rename') },
     '-',
-    !allEnc && files.length && { label: 'Encrypt with password', icon: 'lock', run: () => encryptPaths(files.filter((i) => i.cat !== 'encrypted').map((i) => i.path)) },
-    allEnc && { label: 'Decrypt', icon: 'unlock', run: () => decryptPaths(paths) },
-    { label: 'Hide in vault', icon: 'eyeoff', run: () => hidePaths(paths) },
+    !allEnc && { label: 'Encrypt…', icon: 'lock', run: () => encryptPaths(items.filter((i) => i.cat !== 'encrypted').map((i) => i.path)) },
+    (allEnc || items.some((i) => i.isDir)) && { label: 'Decrypt…', icon: 'unlock', run: () => decryptPaths(paths) },
+    { label: 'Hide in vault (encrypted)', icon: 'vault', run: () => hidePaths(paths, 'vault') },
+    { label: 'Quick hide (instant)', icon: 'eyeoff', run: () => hidePaths(paths, 'quick') },
+    one && !one.isDir && { label: S.keyfile === one.path ? 'Stop using as key file' : 'Use as key file', icon: 'key', run: () => { S.keyfile = S.keyfile === one.path ? null : one.path; toast(S.keyfile ? `Key file set: ${one.name}` : 'Key file cleared'); } },
     { label: 'Compress to zip', icon: 'zip', run: () => zipPaths(paths, false) },
     { label: 'Zip + encrypt', icon: 'encrypted', run: () => zipPaths(paths, true) },
     one && /\.(zip|gz)$/i.test(one.name) && { label: 'Extract here', icon: 'unzip', run: () => extractHere(one.path) },
@@ -436,7 +512,7 @@ function topMenu(x, y) {
     l.dir && { label: 'Analyze this folder', icon: 'analyzer', run: () => go({ page: 'analyzer', root: l.dir }) },
     { label: 'New tab', icon: 'tabs', run: () => go({ page: 'home' }, { newTabFlag: true }) },
     { label: S.settings.showHidden ? 'Hide hidden files' : 'Show hidden files', icon: 'eyeoff', run: async () => { S.settings = await call('setSettings', { showHidden: !S.settings.showHidden }); render(); } },
-    { label: 'Theme: ' + ({ ocean: 'Ocean', midnight: 'Midnight', crystal: 'Crystal' }[S.settings.theme] || 'Ocean'), icon: 'crystal', run: async () => { const next = { ocean: 'midnight', midnight: 'crystal', crystal: 'ocean' }[S.settings.theme] || 'midnight'; S.settings = await call('setSettings', { theme: next }); applyTheme(); } },
+    { label: 'Theme: ' + ({ ocean: 'Ocean', midnight: 'Midnight', crystal: 'Crystal', 'crystal-night': 'Crystal Night' }[S.settings.theme] || 'Ocean'), icon: 'crystal', run: async () => { const next = { crystal: 'crystal-night', 'crystal-night': 'ocean', ocean: 'midnight', midnight: 'crystal' }[S.settings.theme] || 'crystal'; S.settings = await call('setSettings', { theme: next }); applyTheme(); } },
     '-',
     { label: 'Settings', icon: 'settings', run: () => go({ page: 'settings' }) },
     { label: 'User manual', icon: 'help', run: () => go({ page: 'help' }) },
@@ -449,6 +525,20 @@ async function searchPrompt() {
   const q = await promptBox('Search', `Find files by name in ${baseName(root) || root}`, '');
   if (q) go({ search: q, root });
 }
+function bindRipple() {
+  // Ripple drawn in a separate fixed layer, so the pressed element's DOM/layout never changes mid-click.
+  document.addEventListener('pointerdown', (e) => {
+    if (reduceMotion.matches || e.button > 0) return;
+    const host = e.target.closest('.tile,.coll,.btn,.rail a,.vcell,.selbar button,.choice .opt,.files.list .item');
+    if (!host) return;
+    const r = host.getBoundingClientRect(); const d = Math.max(r.width, r.height) * 2.2;
+    const layer = document.createElement('div'); layer.className = 'ripple-layer';
+    layer.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border-radius:${getComputedStyle(host).borderRadius};color:${getComputedStyle(host).color}`;
+    const sp = document.createElement('span'); sp.className = 'ripple';
+    sp.style.cssText = `width:${d}px;height:${d}px;left:${e.clientX - r.left - d / 2}px;top:${e.clientY - r.top - d / 2}px`;
+    layer.append(sp); document.body.append(layer); setTimeout(() => layer.remove(), 600);
+  }, { passive: true });
+}
 function bindKeys() {
   document.addEventListener('keydown', (e) => {
     if ($('.modal-wrap') || $('.viewer') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
@@ -460,7 +550,7 @@ function bindKeys() {
     else if (mod && e.key === 't') { e.preventDefault(); go({ page: 'home' }, { newTabFlag: true }); }
     else if (mod && e.key === 'w' && S.tabs.length > 1) { e.preventDefault(); S.tabs.splice(S.active, 1); S.active = Math.max(0, S.active - 1); render(); }
     else if (e.key === 'F5') { e.preventDefault(); render(); }
-    else if (l.dir || l.cat || l.search) {
+    else if (l.dir || l.cat || l.search || l.collection) {
       if (mod && e.key === 'a') { e.preventDefault(); S.items.forEach((_, i) => S.sel.add(i)); paintSel(); }
       else if (mod && (e.key === 'c' || e.key === 'x') && S.sel.size) selAction(e.key === 'c' ? 'copy' : 'cut');
       else if (mod && e.key === 'v' && S.clip && l.dir) paste();

@@ -48,10 +48,21 @@ function concat(...parts) {
 const u32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n >>> 0); return b; };
 const readU32 = (b, o) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(o);
 
-export async function deriveKek(password, salt, kdf = DEFAULT_KDF) {
+/** Strength presets (Argon2id). Higher = slower guessing, slower unlock. */
+export const KDF_PRESETS = {
+  standard: { memKiB: 65536, iterations: 3, parallelism: 1 },   // ~0.3–0.8 s on a PC
+  strong: { memKiB: 131072, iterations: 4, parallelism: 1 },    // ~1–2 s
+  paranoid: { memKiB: 262144, iterations: 6, parallelism: 1 },  // ~3–6 s, needs 256 MiB free RAM
+};
+/** Key file → 32-byte digest mixed into the password (2-factor: something you know + something you have). */
+export async function keyfileDigest(bytes) { return new Uint8Array(await subtle.digest('SHA-256', bytes)); }
+
+export async function deriveKek(password, salt, kdf = DEFAULT_KDF, keyfile = null) {
   if (!password || password.length < 1) throw new XfError('EPASS', 'Password required');
+  let pw = te.encode(password.normalize('NFKC'));
+  if (keyfile) pw = concat(pw, new Uint8Array([0]), keyfile);
   const raw = await argon2id({
-    password: te.encode(password.normalize('NFKC')), salt,
+    password: pw, salt,
     parallelism: kdf.parallelism, iterations: kdf.iterations, memorySize: kdf.memKiB,
     hashLength: 32, outputType: 'binary',
   });
@@ -86,10 +97,10 @@ export async function encryptStream(o) {
   const chunkSize = o.chunkSize || DEFAULT_CHUNK;
   let kek, kdfPart, mode;
   if (o.password != null) {
-    mode = 1;
+    mode = o.keyfile ? 3 : 1;
     const kdf = o.kdf || DEFAULT_KDF;
     const salt = rnd(16);
-    kek = await deriveKek(o.password, salt, kdf);
+    kek = await deriveKek(o.password, salt, kdf, o.keyfile || null);
     kdfPart = concat(new Uint8Array([1]), u32(kdf.memKiB), u32(kdf.iterations), new Uint8Array([kdf.parallelism]), salt);
   } else if (o.key) { mode = 2; kek = o.key; kdfPart = new Uint8Array(0); }
   else throw new XfError('EARG', 'password or key required');
@@ -149,13 +160,14 @@ export async function readHeader(read) {
   if (head[4] !== VERSION) throw new XfError('EVERSION', `Unsupported version ${head[4]}`);
   const mode = head[5];
   let kdfPart = new Uint8Array(0), kdf = null, salt = null;
-  if (mode === 1) {
+  if (mode === 1 || mode === 3) {
     kdfPart = await readExact(read, 1 + 4 + 4 + 1 + 16, 'kdf');
     if (kdfPart[0] !== 1) throw new XfError('EFORMAT', 'Unknown KDF');
     kdf = { memKiB: readU32(kdfPart, 1), iterations: readU32(kdfPart, 5), parallelism: kdfPart[9] };
     if (kdf.memKiB > 1024 * 1024 || kdf.iterations > 64) throw new XfError('EFORMAT', 'KDF parameters out of range');
     salt = kdfPart.slice(10, 26);
   } else if (mode !== 2) throw new XfError('EFORMAT', 'Unknown mode');
+  // mode 3 = password + key file
   const rest = await readExact(read, 12 + 48 + 8 + 4 + 4, 'keys');
   const pre = concat(head, kdfPart);
   return {
@@ -169,8 +181,9 @@ export async function readHeader(read) {
 export async function decryptStream(o) {
   const h = await readHeader(o.read);
   if (h.chunkSize > 64 * 1024 * 1024 || h.metaLen > 1024 * 1024) throw new XfError('EFORMAT', 'Header out of range');
-  const kek = h.mode === 1 ? await deriveKek(o.password, h.salt, h.kdf) : o.key;
-  if (!kek) throw new XfError('EARG', h.mode === 1 ? 'Password required' : 'Vault key required');
+  if (h.mode === 3 && !o.keyfile) throw new XfError('EKEYFILE', 'This file also needs its key file');
+  const kek = h.mode === 2 ? o.key : await deriveKek(o.password, h.salt, h.kdf, h.mode === 3 ? o.keyfile : null);
+  if (!kek) throw new XfError('EARG', h.mode === 2 ? 'Vault key required' : 'Password required');
   const dekRaw = await open(kek, h.wrapIv, h.wrapped, h.pre);
   const dek = await importAes(dekRaw); dekRaw.fill(0);
   const H = await sha256(h.fixed);
@@ -213,14 +226,14 @@ export function memWriter() {
   const parts = [];
   return { write: async (b) => { parts.push(b.slice()); }, result: () => concat(...parts) };
 }
-export async function encryptBytes(data, { password, key, meta, kdf }) {
+export async function encryptBytes(data, { password, key, meta, kdf, keyfile }) {
   const w = memWriter();
-  await encryptStream({ read: memReader(data), write: w.write, password, key, meta, kdf });
+  await encryptStream({ read: memReader(data), write: w.write, password, key, meta, kdf, keyfile });
   return w.result();
 }
-export async function decryptBytes(blob, { password, key }) {
+export async function decryptBytes(blob, { password, key, keyfile }) {
   const w = memWriter();
-  const meta = await decryptStream({ read: memReader(blob), write: w.write, password, key });
+  const meta = await decryptStream({ read: memReader(blob), write: w.write, password, key, keyfile });
   return { data: w.result(), meta };
 }
 

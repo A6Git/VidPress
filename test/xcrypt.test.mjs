@@ -31,3 +31,13 @@ await assert.rejects(X.unlockVault(record,'0000'));
 const r2=await X.rewrapVault(record,'1234','9999'); await X.unlockVault(r2,'9999');
 assert.equal(new TextDecoder().decode((await X.decryptBytes(blob2,{key:await X.unlockVault(r2,'9999')})).data),'secret');
 console.log('ALL XCRYPT TESTS PASS');
+// v2: key file mode
+{
+  const kf = await X.keyfileDigest(new TextEncoder().encode('my secret key file'));
+  const blob = await X.encryptBytes(new TextEncoder().encode('two-factor'), { password: 'pw', keyfile: kf, kdf });
+  assert.equal(blob[5], 3);
+  await assert.rejects(X.decryptBytes(blob, { password: 'pw' }), (e) => e.code === 'EKEYFILE');
+  await assert.rejects(X.decryptBytes(blob, { password: 'pw', keyfile: await X.keyfileDigest(new Uint8Array([1])) }), (e) => e.code === 'EAUTH');
+  assert.equal(new TextDecoder().decode((await X.decryptBytes(blob, { password: 'pw', keyfile: kf })).data), 'two-factor');
+  console.log('KEYFILE MODE PASS');
+}
